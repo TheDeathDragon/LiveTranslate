@@ -21,9 +21,9 @@ def test_install_and_update_only_mark_verified_environments_ready():
 
     assert READY_MARKER in installer
     assert installer.rindex("set-content -literalpath $readymarker") > installer.rindex(
-        "pip check"
+        "check_deps.py"
     )
-    assert updater.rindex(f'> "{READY_MARKER}" echo') > updater.rindex("pip check")
+    assert updater.rindex(f'> "{READY_MARKER}" echo') > updater.rindex("check_deps.py")
 
 
 def test_portable_launcher_repairs_interrupted_bootstraps():

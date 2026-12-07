@@ -38,7 +38,9 @@ def test_install_entrypoint_resolves_funasr_dependencies(path: str):
     installer = Path(path).read_text(encoding="utf-8").lower()
 
     assert "-r requirements.txt" in installer
-    assert "--no-deps" not in installer
+    for line in installer.splitlines():
+        if "--no-deps" in line:
+            assert "-r requirements-ui.txt" in line
 
 
 def test_update_stops_when_dependency_installation_fails():
@@ -54,7 +56,7 @@ def test_update_stops_when_dependency_installation_fails():
 def test_install_entrypoints_pin_yasbd_and_drop_pysbd(path: str):
     installer = Path(path).read_text(encoding="utf-8").lower()
 
-    assert 'yasbd-lib>=0.15,<1.0' in installer
+    assert 'yasbd-lib>=1.0,<2.0' in installer
     assert "install pysbd" not in installer
 
 
@@ -63,3 +65,12 @@ def test_readmes_do_not_describe_the_removed_editdistance_workaround():
         text = path.read_text(encoding="utf-8").lower()
         assert "--no-deps" not in text
         assert "editdistance-s" not in text
+
+
+def test_ui_requirements_skip_webengine():
+    requirements = _requirement_lines()
+    assert "pyqt6>=6.5.0" not in requirements
+    assert any(r.startswith("pyside6-essentials") for r in requirements)
+    ui = Path("requirements-ui.txt").read_text(encoding="utf-8").lower()
+    assert "pyside6-fluent-widgets" in ui
+    assert "[full]" not in ui

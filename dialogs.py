@@ -5,9 +5,9 @@ import sys
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import (
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
@@ -122,7 +122,7 @@ class _StderrCapture:
 class _ModelLoadDialog(QDialog):
     """Modal dialog shown during model download/loading with live log."""
 
-    _log_signal = pyqtSignal(str)
+    _log_signal = Signal(str)
 
     def __init__(self, message, parent=None):
         super().__init__(parent)
@@ -169,7 +169,7 @@ class _ModelLoadDialog(QDialog):
 class SetupWizardDialog(QDialog):
     """First-launch wizard: choose hub, download models."""
 
-    _log_signal = pyqtSignal(str)
+    _log_signal = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -361,7 +361,7 @@ class SetupWizardDialog(QDialog):
 class ModelDownloadDialog(QDialog):
     """Download missing models (non-first-launch) with live log."""
 
-    _log_signal = pyqtSignal(str)
+    _log_signal = Signal(str)
 
     def __init__(self, missing_models, hub="ms", proxy="system", parent=None):
         super().__init__(parent)

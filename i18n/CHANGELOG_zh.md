@@ -2,7 +2,7 @@
 
 ## 2026-08-17
 - 增量 ASR 的分句库从 PySBD 切换到 yasbd-lib (#37): API 兼容无行为变化, 新增韩语等 17 种语言的原生分句规则 (此前韩语回退英语规则), 长文本分割速度大幅提升
-- 修复 DeepSeek 默认开启思考模式导致翻译返回空、界面显示原文的问题 (#38): DeepSeek 需要 thinking.type=disabled 才能关闭思考, 此前发送的 enable_thinking=false 是 Qwen 风格参数对其无效; 模型编辑对话框新增「禁用思考」风格选择 (自动识别 / DeepSeek·火山方舟·GLM / Qwen·百炼·硅基流动 / vLLM·SGLang 自部署 / OpenAI·Grok reasoning_effort / 不发送), 自动识别对 OpenAI 等会拒绝未知参数的官方端点不再乱发参数; 思考耗尽 token 返回空时输出诊断日志
+- 修复 DeepSeek 默认开启思考模式导致翻译返回空、界面显示原文的问题 (#38): DeepSeek 需要 thinking.type=disabled 才能关闭思考, 此前发送的 enable_thinking=false 是 Qwen 风格参数对其无效; 模型编辑对话框新增「禁用思考」风格选择 (自动识别 / DeepSeek / 火山方舟 / GLM / Qwen / 百炼 / 硅基流动 / vLLM / SGLang 自部署 / OpenAI / Grok reasoning_effort / 不发送), 自动识别对 OpenAI 等会拒绝未知参数的官方端点不再乱发参数; 思考耗尽 token 返回空时输出诊断日志
 - 修复高 DPI 缩放 (150%+) 下设置窗口超出屏幕、确定/取消按钮点不到的问题 (#39): 模型编辑对话框与控制面板各标签页改为按需滚动, 窗口高度自动限制在屏幕可用范围内
 - 安装与更新不再向系统盘写入下载缓存: 便携版的 uv 缓存和托管 Python 移入程序目录, install/update 脚本的 pip 缓存与临时文件移入项目目录, 装完自动清理
 
@@ -54,7 +54,7 @@
 - 设置: 移除配置文件 key 白名单限制
 
 ## 2026-03-23
-- 品牌更名 LiveTrans → LiveTranslate
+- 品牌更名 LiveTrans -> LiveTranslate
 - 模型配置新增: 流式传输、结构化输出、上下文数、禁用思考(默认开启)
 - 翻译结果流式逐字显示
 - 提示词优化: 禁止多候选翻译, 编辑即时生效

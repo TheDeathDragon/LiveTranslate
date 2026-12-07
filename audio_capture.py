@@ -89,14 +89,6 @@ class AudioCapture:
                 return info
         return None
 
-    def _get_default_output_name(self):
-        wasapi_info = self._get_wasapi_info()
-        if wasapi_info is None:
-            return None
-        default_idx = wasapi_info["defaultOutputDevice"]
-        default_dev = self._pa.get_device_info_by_index(default_idx)
-        return default_dev["name"]
-
     @staticmethod
     def _query_current_default():
         """Create a fresh PA instance to get the actual current default device."""

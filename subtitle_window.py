@@ -12,13 +12,11 @@ import ctypes
 import time
 from pathlib import Path
 
-import json
-
-from PyQt6.QtCore import (
-    Qt, QPoint, QRect, pyqtSignal, pyqtSlot, pyqtProperty,
+from PySide6.QtCore import (
+    Qt, QPoint, QRect, Signal, Slot, Property,
     QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, QTimer,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
@@ -28,7 +26,7 @@ from PyQt6.QtGui import (
     QBrush,
     QPixmap,
 )
-from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout
 
 # Win32 extended window style bits for OS-level mouse click-through (same
 # mechanism as the main overlay): a window with WS_EX_TRANSPARENT passes clicks
@@ -122,7 +120,7 @@ class _SubtitleTextWidget(QWidget):
     Supports entry/exit animations via custom properties.
     """
 
-    height_changed = pyqtSignal()
+    height_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -149,7 +147,7 @@ class _SubtitleTextWidget(QWidget):
         self._anim_group = None
         self._pending_text = None
 
-    # --- pyqtProperty for content opacity ---
+    # --- Property for content opacity ---
     def _get_content_opacity(self):
         return self._content_opacity_val
 
@@ -157,9 +155,9 @@ class _SubtitleTextWidget(QWidget):
         self._content_opacity_val = val
         self.update()
 
-    content_opacity = pyqtProperty(float, _get_content_opacity, _set_content_opacity)
+    content_opacity = Property(float, _get_content_opacity, _set_content_opacity)
 
-    # --- pyqtProperty for slide offsets ---
+    # --- Property for slide offsets ---
     def _get_slide_offset_x(self):
         return self._slide_offset_x_val
 
@@ -167,7 +165,7 @@ class _SubtitleTextWidget(QWidget):
         self._slide_offset_x_val = val
         self.update()
 
-    slide_offset_x = pyqtProperty(float, _get_slide_offset_x, _set_slide_offset_x)
+    slide_offset_x = Property(float, _get_slide_offset_x, _set_slide_offset_x)
 
     def _get_slide_offset_y(self):
         return self._slide_offset_y_val
@@ -176,7 +174,7 @@ class _SubtitleTextWidget(QWidget):
         self._slide_offset_y_val = val
         self.update()
 
-    slide_offset_y = pyqtProperty(float, _get_slide_offset_y, _set_slide_offset_y)
+    slide_offset_y = Property(float, _get_slide_offset_y, _set_slide_offset_y)
 
     def set_config(self, cfg: dict):
         self._font = QFont(cfg.get("font_family", "Microsoft YaHei"), cfg.get("font_size", 24))
@@ -495,15 +493,18 @@ class SubtitleWindow(QWidget):
     height auto-fits to text content.
     """
 
-    update_text_signal = pyqtSignal(str, str)  # original, translations_json
-    position_changed = pyqtSignal()
-    window_closed = pyqtSignal()
+    upsert_original_signal = Signal(int, str)
+    update_translation_signal = Signal(int, str, str)
+    position_changed = Signal()
+    window_closed = Signal()
 
     def __init__(self, settings=None):
         super().__init__()
         self._settings = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, settings)
         self._text_widgets = []
-        self._sentences = []  # [(original, {lang: text, ...}), ...]
+        self._sentences = []
+        self._pending_sentence = None
+        self._early_translations = {}
         self._drag_pos = None
         self._bg_pixmap = None
         self._click_through = bool(self._settings.get("click_through", False))
@@ -519,13 +520,14 @@ class SubtitleWindow(QWidget):
         self._is_hidden_by_timeout = False
         # Pending overflow segments for delayed insertion
         self._pending_segment_timers = []
-        # Minimum display time: queue rapid updates instead of replacing instantly
+        # Delays swapping in a new sentence; updates to the current sentence are immediate.
         self._last_insert_time = 0.0
         self._min_display_ms = 1500  # minimum ms before a sentence can be replaced
         self._height_anim = None
 
         self._setup_ui()
-        self.update_text_signal.connect(self._on_update_text)
+        self.upsert_original_signal.connect(self._on_upsert_original)
+        self.update_translation_signal.connect(self._on_update_translation)
 
     @staticmethod
     def _is_pos_visible(x, y, margin=50):
@@ -819,58 +821,119 @@ class SubtitleWindow(QWidget):
         super().paintEvent(event)
 
     # --- Text updates ---
-    def update_text(self, original: str, translations: dict | str):
-        """Thread-safe text update.
+    def upsert_original(self, msg_id: int, original: str):
+        self.upsert_original_signal.emit(int(msg_id), original or "")
 
-        translations: dict mapping lang code to translated text,
-                      or a plain string (backward compat, treated as primary target).
-        """
-        if isinstance(translations, str):
-            # Backward compat: wrap in dict with empty key
-            translations = {"": translations}
-        self.update_text_signal.emit(original, json.dumps(translations, ensure_ascii=False))
+    def update_translation(self, msg_id: int, lang: str, text: str):
+        self.update_translation_signal.emit(int(msg_id), lang or "", text or "")
 
-    @pyqtSlot(str, str)
-    def _on_update_text(self, original: str, translations_json: str):
-        translations = json.loads(translations_json)
+    def _find_sentence(self, msg_id: int):
+        for sentence in self._sentences:
+            if sentence.get("id") == msg_id:
+                return sentence
+        return None
+
+    def _sentence_switch_delay_ms(self) -> int:
+        if not self._sentences or self._last_insert_time <= 0:
+            return 0
+        elapsed = time.monotonic() * 1000 - self._last_insert_time
+        return max(0, int(self._min_display_ms - elapsed))
+
+    @Slot(int, str)
+    def _on_upsert_original(self, msg_id: int, original: str):
+        existing = self._find_sentence(msg_id)
+        if existing is not None:
+            existing["original"] = original
+            early = self._early_translations.pop(msg_id, None)
+            if early:
+                existing["translations"].update(early)
+            self._refresh_display()
+            self._restart_auto_hide_timer()
+            return
+        if self._pending_sentence and self._pending_sentence["id"] == msg_id:
+            self._pending_sentence["original"] = original
+            early = self._early_translations.pop(msg_id, None)
+            if early:
+                self._pending_sentence["translations"].update(early)
+            return
+        self._schedule_sentence(msg_id, original)
+
+    @Slot(int, str, str)
+    def _on_update_translation(self, msg_id: int, lang: str, text: str):
+        existing = self._find_sentence(msg_id)
+        if existing is not None:
+            existing["translations"][lang] = text
+            self._refresh_display()
+            self._restart_auto_hide_timer()
+            return
+        if self._pending_sentence and self._pending_sentence["id"] == msg_id:
+            self._pending_sentence["translations"][lang] = text
+            return
+        self._early_translations.setdefault(msg_id, {})[lang] = text
+
+    def _schedule_sentence(self, msg_id: int, original: str, translations=None):
+        merged = dict(translations or {})
+        merged.update(self._early_translations.pop(msg_id, {}))
+        if self._pending_sentence and self._pending_sentence["id"] == msg_id:
+            merged = {**self._pending_sentence["translations"], **merged}
+        elif self._pending_sentence:
+            self._early_translations.pop(self._pending_sentence["id"], None)
         self._cancel_pending_segments()
+        delay = self._sentence_switch_delay_ms()
+        if delay <= 0:
+            self._upsert_sentence(msg_id, original, merged)
+            return
+        self._pending_sentence = {
+            "id": msg_id,
+            "original": original,
+            "translations": merged,
+        }
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(delay)
+        timer.timeout.connect(self._flush_pending_sentence)
+        timer.start()
+        self._pending_segment_timers.append(timer)
 
-        # Respect minimum display time: delay if previous sentence was inserted recently
-        now_ms = time.monotonic() * 1000
-        elapsed = now_ms - self._last_insert_time
-        base_delay = max(0, int(self._min_display_ms - elapsed)) if self._last_insert_time > 0 else 0
+    def _flush_pending_sentence(self):
+        pending = self._pending_sentence
+        self._pending_sentence = None
+        self._pending_segment_timers.clear()
+        if not pending:
+            return
+        self._upsert_sentence(pending["id"], pending["original"], pending["translations"])
 
-        if base_delay == 0:
-            self._insert_sentence(original, translations)
+    def _upsert_sentence(self, msg_id: int, original: str, translations: dict):
+        merged = dict(translations or {})
+        merged.update(self._early_translations.pop(msg_id, {}))
+        existing = self._find_sentence(msg_id)
+        if existing is not None:
+            existing["original"] = original
+            existing["translations"].update(merged)
         else:
-            timer = QTimer(self)
-            timer.setSingleShot(True)
-            timer.setInterval(base_delay)
-            timer.timeout.connect(lambda o=original, t=translations: self._insert_sentence(o, t))
-            timer.start()
-            self._pending_segment_timers.append(timer)
-
-    def _insert_sentence(self, original: str, translations: dict):
-        """Insert a single sentence and refresh display."""
-
-        max_sentences = self._settings.get("sentences", 1)
-        self._sentences.append((original, translations))
-        if len(self._sentences) > max_sentences:
-            self._sentences = self._sentences[-max_sentences:]
+            max_sentences = self._settings.get("sentences", 1) or 1
+            self._sentences.append(
+                {"id": msg_id, "original": original, "translations": merged}
+            )
+            if len(self._sentences) > max_sentences:
+                dropped = self._sentences[:-max_sentences]
+                self._sentences = self._sentences[-max_sentences:]
+                for sentence in dropped:
+                    self._early_translations.pop(sentence.get("id"), None)
+            self._last_insert_time = time.monotonic() * 1000
 
         if self._is_hidden_by_timeout:
             self._restore_from_auto_hide()
 
         self._refresh_display()
         self._restart_auto_hide_timer()
-        self._last_insert_time = time.monotonic() * 1000
 
     def _cancel_pending_segments(self):
-        """Cancel any pending delayed segment insertions."""
         for timer in self._pending_segment_timers:
             timer.stop()
             timer.deleteLater()
         self._pending_segment_timers.clear()
+        self._pending_sentence = None
 
 
     def _refresh_display(self):
@@ -890,15 +953,16 @@ class SubtitleWindow(QWidget):
             line_type = cfg.get("type", "original")
 
             if line_type == "original":
-                texts = [s[0] for s in self._sentences if s[0]]
+                texts = [s.get("original", "") for s in self._sentences if s.get("original")]
             else:
                 lang = cfg.get("lang", "")
                 texts = []
-                for _, tl_dict in self._sentences:
+                for sentence in self._sentences:
+                    tl_dict = sentence.get("translations") or {}
                     if isinstance(tl_dict, str):
                         if tl_dict:
                             texts.append(tl_dict)
-                    elif lang and lang in tl_dict:
+                    elif lang and lang in tl_dict and tl_dict[lang]:
                         texts.append(tl_dict[lang])
                     elif "" in tl_dict and tl_dict[""]:
                         texts.append(tl_dict[""])
@@ -922,6 +986,7 @@ class SubtitleWindow(QWidget):
 
     def clear(self):
         self._sentences.clear()
+        self._early_translations.clear()
         self._cancel_pending_segments()
         self._auto_hide_timer.stop()
         self._is_hidden_by_timeout = False

@@ -26,7 +26,6 @@ class AnimeWhisperEngine:
         model = local or MODEL_ID
 
         dtype = torch.float16 if device.startswith("cuda") else torch.float32
-        self._device = device
         self._pipe = pipeline(
             "automatic-speech-recognition",
             model=model,
@@ -54,7 +53,6 @@ class AnimeWhisperEngine:
             else:
                 model.to(device, dtype=torch.float16)
             self._pipe.device = model.device
-            self._device = device
             log.info(f"AnimeWhisper moved to {device}")
             return True
         except Exception as e:

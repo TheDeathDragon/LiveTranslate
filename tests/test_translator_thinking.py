@@ -1,5 +1,13 @@
+import pytest
+
 import translator as translator_module
-from translator import Translator, resolve_thinking_style, thinking_disable_body
+from translator import (
+    ThinkingBudgetError,
+    Translator,
+    format_translate_error,
+    resolve_thinking_style,
+    thinking_disable_body,
+)
 
 
 class _DummyClient:
@@ -171,3 +179,97 @@ def test_thinking_disable_body_returns_fresh_dicts():
     first["thinking"]["type"] = "mutated"
 
     assert thinking_disable_body("deepseek") == {"thinking": {"type": "disabled"}}
+
+
+class _Usage:
+    def __init__(self, prompt_tokens, completion_tokens):
+        self.prompt_tokens = prompt_tokens
+        self.completion_tokens = completion_tokens
+
+
+class _Resp:
+    def __init__(self, content, completion_tokens):
+        self.usage = _Usage(3, completion_tokens)
+        message = type("Message", (), {"content": content})()
+        self.choices = [type("Choice", (), {"message": message})()]
+
+
+class _SyncClient:
+    def __init__(self, response):
+        self._response = response
+        self.chat = self
+        self.completions = self
+
+    def create(self, **kwargs):
+        return self._response
+
+
+def test_empty_completion_with_tokens_names_thinking_style(monkeypatch):
+    translator = _make_translator(
+        monkeypatch,
+        "https://user:sk-SECRET@api.example.com/v1",
+        "deepseek-v4",
+        streaming=False,
+        thinking_style="qwen",
+    )
+    translator._client = _SyncClient(_Resp("", 48))
+
+    with pytest.raises(ThinkingBudgetError) as caught:
+        translator.translate("hello")
+
+    message = str(caught.value)
+    assert message.startswith("[") and message.endswith("]")
+    assert "thinking_style" in message
+    assert "qwen" in message
+    assert "sk-SECRET" not in message
+
+
+def test_empty_completion_without_tokens_stays_empty(monkeypatch):
+    translator = _make_translator(
+        monkeypatch, "https://api.example.com/v1", "qwen3", streaming=False
+    )
+    translator._client = _SyncClient(_Resp("", 0))
+
+    assert translator.translate("hello") == ""
+
+
+def test_format_translate_error_shows_status_model_and_host_only():
+    class StatusError(Exception):
+        status_code = 429
+
+        def __str__(self):
+            return "rejected sk-SECRET at https://user:sk-SECRET@api.example.com/v1"
+
+    text = format_translate_error(
+        StatusError(),
+        model="deepseek-v4",
+        api_base="https://user:sk-SECRET@api.example.com/v1",
+        timeout=10,
+    )
+
+    assert text == "[error: HTTP 429 model=deepseek-v4 host=api.example.com]"
+    assert "sk-SECRET" not in text
+
+
+def test_format_translate_error_shows_timeout_seconds():
+    text = format_translate_error(
+        TimeoutError("Translation exceeded 10s total timeout sk-SECRET"),
+        model="local-model",
+        api_base="http://127.0.0.1:1234/v1",
+        timeout=10,
+    )
+
+    assert text == "[error: timeout 10s model=local-model host=127.0.0.1]"
+    assert text.startswith("[") and text.endswith("]")
+    assert "sk-SECRET" not in text
+
+
+def test_format_translate_error_reads_response_status():
+    response = type("Response", (), {"status_code": 401})()
+    exc = type("APIStatusError", (Exception,), {"response": response})("nope")
+
+    text = format_translate_error(
+        exc, model="gpt", api_base="https://api.openai.com/v1", timeout=8
+    )
+
+    assert text == "[error: HTTP 401 model=gpt host=api.openai.com]"

@@ -1,0 +1,105 @@
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from subtitle_overlay import SubtitleOverlay
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def ov(qapp):
+    w = SubtitleOverlay({})
+    yield w
+    w.close()
+    w.deleteLater()
+
+
+def test_message_states(ov):
+    ov._on_add_message(1, "10:00:00", "こんにちは", "ja", 100.0)
+    msg = ov._messages[1]
+    assert msg._state == "pending"
+    msg.update_streaming("你")
+    assert msg._state == "streaming"
+    ov._on_update_translation(1, "你好", 300.0)
+    assert msg._state == "done"
+    assert "你好" in msg._main.text()
+    ov._on_add_message(2, "10:00:01", "你好", "zh", 90.0)
+    ov._on_update_translation(2, "", 0.0)
+    assert ov._messages[2]._state == "same"
+    assert not ov._messages[2]._sub.isVisibleTo(ov._messages[2])
+
+
+def test_error_text_strips_brackets(ov):
+    ov._on_add_message(1, "t", "x", "ja", 1.0)
+    ov._on_update_translation(1, "[HTTP 401]", 0.0)
+    text = ov._messages[1]._main.text()
+    assert "HTTP 401" in text and "[HTTP" not in text
+
+
+def test_trim_and_fade(ov):
+    ov._max_messages = 5
+    for i in range(1, 9):
+        ov._on_add_message(i, "t", f"o{i}", "ja", 1.0)
+    assert sorted(ov._messages) == [4, 5, 6, 7, 8]
+    assert ov._messages[8]._fade == 0.0
+    assert ov._messages[4]._fade > ov._messages[7]._fade
+
+
+def test_options_emit_once(ov):
+    seen = []
+    ov.option_toggled.connect(lambda n, v: seen.append((n, v)))
+    ov.set_option("auto_scroll", False)
+    ov.set_option("auto_scroll", False)
+    ov.set_option("taskbar", True)
+    assert seen == [("auto_scroll", False), ("taskbar", True)]
+    assert ov.option("taskbar") is True
+
+
+def test_chip_and_language_signals(ov):
+    got = []
+    ov.target_language_changed.connect(lambda c: got.append(("tgt", c)))
+    ov.source_language_changed.connect(lambda c: got.append(("src", c)))
+    ov.model_switch_requested.connect(lambda i: got.append(("model", i)))
+    ov.set_models([{"name": "A"}, {"name": "B"}], 0)
+    ov._pick_target("en")
+    ov._pick_source("ja")
+    ov._pick_model(1)
+    assert got == [("tgt", "en"), ("src", "ja"), ("model", 1)]
+    assert "B" in ov._chip.text() and "en" in ov._chip.text()
+
+
+def test_mode_and_clear(ov):
+    modes = []
+    ov.mode_changed.connect(modes.append)
+    ov.toggle_mode()
+    assert ov._compact and modes == ["compact"]
+    ov.set_mode("full")
+    assert not ov._compact and modes == ["compact"]
+    ov._on_add_message(1, "t", "o", "ja", 1.0)
+    ov._on_clear()
+    assert ov._messages == {}
+    assert ov._empty.isVisibleTo(ov)
+
+
+def test_export_text(ov):
+    ov._on_add_message(1, "10:00", "a", "ja", 1.0)
+    ov._on_update_translation(1, "b", 1.0)
+    ov._on_add_message(2, "10:01", "c", "ja", 1.0)
+    assert ov.export_text("translation") == "[10:00] b\n"
+    assert ov.export_text("original") == "[10:00] a\n[10:01] c\n"
+    assert "  -> b" in ov.export_text("both")
+
+
+def test_apply_style_schemes(ov):
+    for scheme in ("default", "nord", "custom"):
+        for mode in ("dark", "light"):
+            ov.apply_style({"scheme": scheme, "overlay_mode": mode, "bg_color": "#ffffff"})
+    ov.apply_style({"preset": "light"})
+    assert ov._tk["is_dark"] is False

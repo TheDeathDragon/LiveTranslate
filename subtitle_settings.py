@@ -6,9 +6,9 @@ Configures text lines, background, alignment for the subtitle window.
 import os
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer
-from PyQt6.QtGui import QColor, QFontDatabase
-from PyQt6.QtWidgets import (
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QColor, QFontDatabase
+from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -38,7 +38,7 @@ _PROJECT_DIR = Path(__file__).parent
 class _ColorButton(QPushButton):
     """Small button that shows a color and opens a picker on click."""
 
-    color_changed = pyqtSignal(str)
+    color_changed = Signal(str)
 
     def __init__(self, color="#FFFFFF", parent=None):
         super().__init__(parent)
@@ -311,7 +311,7 @@ class LineEditDialog(QDialog):
 class SubtitleSettingsWidget(QWidget):
     """Embeddable subtitle settings panel (used as a tab in ControlPanel)."""
 
-    settings_changed = pyqtSignal(dict)
+    settings_changed = Signal(dict)
 
     def __init__(self, current_settings=None, parent=None):
         super().__init__(parent)
@@ -635,7 +635,7 @@ class SubtitleSettingsWidget(QWidget):
 class SubtitleSettingsDialog(QDialog):
     """Standalone dialog wrapper for SubtitleSettingsWidget."""
 
-    settings_changed = pyqtSignal(dict)
+    settings_changed = Signal(dict)
 
     def __init__(self, current_settings=None, parent=None):
         super().__init__(parent)

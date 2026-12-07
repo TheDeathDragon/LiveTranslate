@@ -164,11 +164,13 @@ if ($LASTEXITCODE -ne 0) { Write-Host "PyTorch install failed" -ForegroundColor 
 Write-Host "Installing dependencies..." -ForegroundColor Cyan
 & $Uv pip install --python $Py -r requirements.txt
 if ($LASTEXITCODE -ne 0) { Write-Host "Dependency install failed" -ForegroundColor Red; exit 1 }
+& $Uv pip install --python $Py --no-deps -r requirements-ui.txt
+if ($LASTEXITCODE -ne 0) { Write-Host "UI dependency install failed" -ForegroundColor Red; exit 1 }
 
-& $Uv pip install --python $Py "yasbd-lib>=0.15,<1.0"
+& $Uv pip install --python $Py "yasbd-lib>=1.0,<2.0"
 if ($LASTEXITCODE -ne 0) { Write-Host "yasbd-lib install failed" -ForegroundColor Red; exit 1 }
 
-& $Uv pip check --python $Py
+& $Py check_deps.py $Uv pip check --python $Py
 if ($LASTEXITCODE -ne 0) { Write-Host "Installed dependencies are inconsistent" -ForegroundColor Red; exit 1 }
 
 Set-Content -LiteralPath $Ready -Value (Get-Date -Format o) -Encoding ascii

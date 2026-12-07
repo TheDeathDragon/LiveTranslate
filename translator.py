@@ -119,6 +119,62 @@ class RepetitionError(Exception):
     pass
 
 
+class ThinkingBudgetError(Exception):
+    """Empty completion that still consumed completion tokens."""
+
+
+def format_translate_error(exc, *, model="", api_base="", timeout=None) -> str:
+    """Bracketed diagnostic. Never includes the API key or the raw exception text."""
+    from urllib.parse import urlsplit
+
+    host = ""
+    if api_base:
+        try:
+            host = urlsplit(str(api_base)).hostname or ""
+        except ValueError:
+            host = ""
+    status = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if status is None and response is not None:
+        status = getattr(response, "status_code", None)
+    exc_name = type(exc).__name__
+    timeout_names = {
+        "APITimeoutError",
+        "TimeoutError",
+        "TimeoutException",
+        "ReadTimeout",
+        "ConnectTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+    }
+    is_timeout = isinstance(exc, TimeoutError) or exc_name in timeout_names
+    if is_timeout:
+        seconds = _format_timeout_seconds(timeout)
+        head = f"timeout {seconds}s" if seconds is not None else "timeout"
+    elif status:
+        head = f"HTTP {status}"
+    else:
+        head = exc_name
+    parts = [f"error: {head}"]
+    if model:
+        parts.append(f"model={model}")
+    if host:
+        parts.append(f"host={host}")
+    return "[" + " ".join(parts) + "]"
+
+
+def _format_timeout_seconds(timeout):
+    if timeout is None:
+        return None
+    try:
+        value = float(timeout)
+    except (TypeError, ValueError):
+        return None
+    if value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 _OVERRIDE_KEYS = (
     "temperature",
     "top_p",
@@ -200,6 +256,7 @@ class Translator:
         thinking_style=None,
     ):
         self._client = make_openai_client(api_base, api_key, proxy, timeout=timeout)
+        self._api_base = api_base or ""
         self._no_system_role = no_system_role
         if thinking_style is None:
             # Legacy configs only carry the no_think bool
@@ -251,9 +308,6 @@ class Translator:
         if n == 0:
             self._history.clear()
 
-    def clear_history(self):
-        self._history.clear()
-
     def _format_context(self) -> str:
         if self._context_turns <= 0 or not self._history:
             return ""
@@ -268,6 +322,7 @@ class Translator:
         """Create a new Translator with a different target language, sharing the same client."""
         t = Translator.__new__(Translator)
         t._client = self._client
+        t._api_base = self._api_base
         t._no_system_role = self._no_system_role
         t._thinking_style = self._thinking_style
         t._json_response = self._json_response
@@ -435,13 +490,17 @@ class Translator:
 
     def _warn_if_thinking_burned(self, result: str):
         """Diagnose empty completions caused by an unclosed thinking mode."""
-        if not result and self._last_completion_tokens > 0:
-            log.warning(
-                f"Empty translation but {self._last_completion_tokens} completion "
-                "tokens were used - the model likely spent the whole max_tokens "
-                "budget on reasoning; pick the correct thinking style for this "
-                f"provider in the model edit dialog (current: {self._thinking_style})"
-            )
+        if result or self._last_completion_tokens <= 0:
+            return
+        log.warning(
+            f"Empty translation but {self._last_completion_tokens} completion "
+            "tokens were used - the model likely spent the whole max_tokens "
+            "budget on reasoning; pick the correct thinking style for this "
+            f"provider in the model edit dialog (current: {self._thinking_style})"
+        )
+        raise ThinkingBudgetError(
+            f"[error: empty completion, check thinking_style ({self._thinking_style})]"
+        )
 
     @staticmethod
     def _check_repetition(text: str) -> bool:

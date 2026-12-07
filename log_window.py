@@ -1,5 +1,5 @@
 import logging
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QTextEdit,
@@ -7,8 +7,8 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QCheckBox,
 )
-from PyQt6.QtCore import pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QFont, QTextCursor
+from PySide6.QtCore import Signal, Slot
+from PySide6.QtGui import QFont, QTextCursor
 from i18n import t
 
 
@@ -27,7 +27,7 @@ class QLogHandler(logging.Handler):
 class LogWindow(QWidget):
     """Real-time log viewer window."""
 
-    log_signal = pyqtSignal(str, int)
+    log_signal = Signal(str, int)
 
     def __init__(self):
         super().__init__()
@@ -77,7 +77,7 @@ class LogWindow(QWidget):
         handler.setFormatter(fmt)
         return handler
 
-    @pyqtSlot(str, int)
+    @Slot(str, int)
     def _append_log(self, msg: str, level: int):
         if level < logging.INFO and not self._show_debug.isChecked():
             return

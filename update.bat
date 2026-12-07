@@ -70,14 +70,21 @@ if errorlevel 1 (
     exit /b 1
 )
 
-.venv\Scripts\pip.exe install "yasbd-lib>=0.15,<1.0" --quiet
+.venv\Scripts\pip.exe install --no-deps -r requirements-ui.txt --quiet
+if errorlevel 1 (
+    echo [ERROR] Failed to update UI dependencies.
+    pause
+    exit /b 1
+)
+
+.venv\Scripts\pip.exe install "yasbd-lib>=1.0,<2.0" --quiet
 if errorlevel 1 (
     echo [ERROR] Failed to install yasbd-lib.
     pause
     exit /b 1
 )
 
-.venv\Scripts\python.exe -m pip check
+.venv\Scripts\python.exe check_deps.py
 if errorlevel 1 (
     echo [ERROR] Installed dependencies are inconsistent.
     pause

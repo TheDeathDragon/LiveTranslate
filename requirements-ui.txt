@@ -1,0 +1,2 @@
+PySide6-Fluent-Widgets==1.11.3
+PySideSix-Frameless-Window==0.8.2

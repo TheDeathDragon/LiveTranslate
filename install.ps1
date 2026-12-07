@@ -275,12 +275,18 @@ if ($LASTEXITCODE -ne 0) {
     Read-Host "Press Enter to exit"
     exit 1
 }
+& $Pip install --no-deps -r requirements-ui.txt
+if ($LASTEXITCODE -ne 0) {
+    Write-Err "Failed to install UI dependencies"
+    Read-Host "Press Enter to exit"
+    exit 1
+}
 Write-Ok "Dependencies installed"
 
 # ── Step 6: Install yasbd-lib for incremental ASR sentence splitting ──
 Write-Step "Installing yasbd-lib..."
 
-& $Pip install "yasbd-lib>=0.15,<1.0"
+& $Pip install "yasbd-lib>=1.0,<2.0"
 if ($LASTEXITCODE -ne 0) {
     Write-Err "yasbd-lib installation failed"
     Read-Host "Press Enter to exit"
@@ -291,7 +297,7 @@ Write-Ok "yasbd-lib installed"
 # ── Step 7: Verify environment ──
 Write-Step "Verifying installed dependencies..."
 
-& $Python -m pip check
+& $Python check_deps.py
 if ($LASTEXITCODE -ne 0) {
     Write-Err "Installed dependencies are inconsistent"
     Read-Host "Press Enter to exit"

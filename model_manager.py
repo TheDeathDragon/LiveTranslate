@@ -537,7 +537,86 @@ def get_local_model_path(engine_type, hub="ms", funasr_model: str | None = None)
         return _try_hf() or _try_ms()
 
 
+ASR_FALLBACK_ORDER = ("funasr", "whisper", "anime-whisper", "remote-whisper")
+
+
+def choose_fallback_asr_engine(
+    requested_engine: str,
+    cached_engines: dict,
+    cached_funasr_models=None,
+) -> dict | None:
+    """Settings to keep after `requested_engine` failed or was cancelled mid-download.
+
+    `cached_engines` maps an engine name to whether is_asr_cached accepts it.
+    `cached_funasr_models` lists funasr profiles that are cached, excluding the
+    profile whose download just failed. The requested engine is not reused
+    unless another funasr profile is available.
+    """
+    models = [model for model in (cached_funasr_models or []) if model]
+    if requested_engine == "funasr" and models:
+        return {"asr_engine": "funasr", "funasr_model": models[0]}
+    for engine in ASR_FALLBACK_ORDER:
+        if engine == requested_engine:
+            continue
+        if engine == "funasr":
+            if not models and not cached_engines.get("funasr"):
+                continue
+            patch = {"asr_engine": "funasr"}
+            if models:
+                patch["funasr_model"] = models[0]
+            return patch
+        if cached_engines.get(engine):
+            return {"asr_engine": engine}
+    return None
+
+
+def suggest_fallback_asr_engine(
+    requested_engine: str,
+    *,
+    hub: str = "ms",
+    whisper_model: str = "medium",
+    funasr_model: str | None = None,
+) -> dict | None:
+    """Probe the local cache and choose an engine after a failed download."""
+    configured = normalize_funasr_model_key(funasr_model)
+    exclude = configured if requested_engine == "funasr" else None
+    models = [
+        key
+        for key in FUNASR_MODEL_PROFILES
+        if key != exclude and is_asr_cached("funasr", key, hub)
+    ]
+    cached = {
+        "funasr": bool(models)
+        or (requested_engine != "funasr" and is_asr_cached("funasr", configured, hub)),
+        "whisper": is_asr_cached("whisper", whisper_model, hub),
+        "anime-whisper": is_asr_cached("anime-whisper", None, hub),
+        "remote-whisper": is_asr_cached("remote-whisper", "", hub),
+    }
+    return choose_fallback_asr_engine(
+        requested_engine, cached, cached_funasr_models=models
+    )
+
+
+_truststore_ready = False
+
+
+def ensure_download_truststore():
+    """Use the OS trust store for model downloads when truststore is installed."""
+    global _truststore_ready
+    if _truststore_ready:
+        return
+    _truststore_ready = True
+    try:
+        import truststore
+
+        truststore.inject_into_ssl()
+        log.info("Injected system trust store via truststore")
+    except Exception as exc:
+        log.info(f"truststore not applied: {exc}")
+
+
 def download_silero(proxy: str = "system"):
+    ensure_download_truststore()
     if _has_silero_pkg():
         log.info("Silero VAD bundled by silero-vad package, no download needed")
         return
@@ -625,6 +704,7 @@ def ensure_qwen_weights(model_dir, hub: str = "ms") -> None:
 
 
 def download_asr(engine, model_size="medium", hub="ms", proxy="system"):
+    ensure_download_truststore()
     resolved = str(MODELS_DIR.resolve())
     ms_cache = os.path.join(resolved, "modelscope")
     hf_cache = os.path.join(resolved, "huggingface", "hub")

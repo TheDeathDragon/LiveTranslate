@@ -3,22 +3,18 @@ import os
 
 import psutil
 from i18n import t, LANGUAGES
-from PyQt6.QtCore import QPoint, QPropertyAnimation, QEasingCurve, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QCursor, QFont
-from PyQt6.QtWidgets import (
+from theme import migrate_style, overlay_tokens
+from PySide6.QtCore import QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath
+from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QMenu,
     QMessageBox,
-    QProgressBar,
-    QPushButton,
     QScrollArea,
     QSizeGrip,
-    QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -28,6 +24,8 @@ _WS_EX_TRANSPARENT = 0x20
 
 DEFAULT_STYLE = {
     "preset": "default",
+    "scheme": "default",
+    "overlay_mode": "dark",
     "bg_color": "#000000",
     "bg_opacity": 240,
     "header_color": "#1a1a2e",
@@ -43,418 +41,216 @@ DEFAULT_STYLE = {
     "window_opacity": 95,
 }
 
-_BASE = DEFAULT_STYLE
+OPTIONS = ("topmost", "click_through", "auto_scroll", "taskbar")
+_OPTION_LABELS = {"topmost": "top_most", "click_through": "click_through",
+                  "auto_scroll": "auto_scroll", "taskbar": "taskbar"}
 
-STYLE_PRESETS = {
-    "default": dict(_BASE),
-    "transparent": {
-        **_BASE,
-        "preset": "transparent",
-        "bg_opacity": 120,
-        "header_opacity": 120,
-        "window_opacity": 70,
-    },
-    "compact": {
-        **_BASE,
-        "preset": "compact",
-        "original_font_size": 9,
-        "translation_font_size": 11,
-    },
-    "light": {
-        **_BASE,
-        "preset": "light",
-        "bg_color": "#e8e8f0",
-        "bg_opacity": 230,
-        "header_color": "#c8c8d8",
-        "header_opacity": 220,
-        "original_color": "#333333",
-        "translation_color": "#111111",
-        "timestamp_color": "#666688",
-    },
-    "dracula": {
-        **_BASE,
-        "preset": "dracula",
-        "bg_color": "#282a36",
-        "bg_opacity": 235,
-        "header_color": "#44475a",
-        "header_opacity": 230,
-        "original_color": "#f8f8f2",
-        "translation_color": "#f8f8f2",
-        "timestamp_color": "#6272a4",
-    },
-    "nord": {
-        **_BASE,
-        "preset": "nord",
-        "bg_color": "#2e3440",
-        "bg_opacity": 235,
-        "header_color": "#3b4252",
-        "header_opacity": 230,
-        "original_color": "#d8dee9",
-        "translation_color": "#eceff4",
-        "timestamp_color": "#4c566a",
-    },
-    "monokai": {
-        **_BASE,
-        "preset": "monokai",
-        "bg_color": "#272822",
-        "bg_opacity": 235,
-        "header_color": "#3e3d32",
-        "header_opacity": 230,
-        "original_color": "#f8f8f2",
-        "translation_color": "#f8f8f2",
-        "timestamp_color": "#75715e",
-    },
-    "solarized": {
-        **_BASE,
-        "preset": "solarized",
-        "bg_color": "#002b36",
-        "bg_opacity": 235,
-        "header_color": "#073642",
-        "header_opacity": 230,
-        "original_color": "#839496",
-        "translation_color": "#eee8d5",
-        "timestamp_color": "#586e75",
-    },
-    "gruvbox": {
-        **_BASE,
-        "preset": "gruvbox",
-        "bg_color": "#282828",
-        "bg_opacity": 235,
-        "header_color": "#3c3836",
-        "header_opacity": 230,
-        "original_color": "#ebdbb2",
-        "translation_color": "#fbf1c7",
-        "timestamp_color": "#928374",
-    },
-    "tokyo_night": {
-        **_BASE,
-        "preset": "tokyo_night",
-        "bg_color": "#1a1b26",
-        "bg_opacity": 235,
-        "header_color": "#24283b",
-        "header_opacity": 230,
-        "original_color": "#a9b1d6",
-        "translation_color": "#c0caf5",
-        "timestamp_color": "#565f89",
-    },
-    "catppuccin": {
-        **_BASE,
-        "preset": "catppuccin",
-        "bg_color": "#1e1e2e",
-        "bg_opacity": 235,
-        "header_color": "#313244",
-        "header_opacity": 230,
-        "original_color": "#cdd6f4",
-        "translation_color": "#cdd6f4",
-        "timestamp_color": "#6c7086",
-    },
-    "one_dark": {
-        **_BASE,
-        "preset": "one_dark",
-        "bg_color": "#282c34",
-        "bg_opacity": 235,
-        "header_color": "#3e4452",
-        "header_opacity": 230,
-        "original_color": "#abb2bf",
-        "translation_color": "#e5c07b",
-        "timestamp_color": "#636d83",
-    },
-    "everforest": {
-        **_BASE,
-        "preset": "everforest",
-        "bg_color": "#2d353b",
-        "bg_opacity": 235,
-        "header_color": "#343f44",
-        "header_opacity": 230,
-        "original_color": "#d3c6aa",
-        "translation_color": "#d3c6aa",
-        "timestamp_color": "#859289",
-    },
-    "kanagawa": {
-        **_BASE,
-        "preset": "kanagawa",
-        "bg_color": "#1f1f28",
-        "bg_opacity": 235,
-        "header_color": "#2a2a37",
-        "header_opacity": 230,
-        "original_color": "#dcd7ba",
-        "translation_color": "#dcd7ba",
-        "timestamp_color": "#54546d",
-    },
-}
-
-
-def _hex_to_rgba(hex_color: str, opacity: int) -> str:
-    hex_color = hex_color.lstrip("#")
-    r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
-    return f"rgba({r},{g},{b},{opacity})"
-
-
-class ChatMessage(QWidget):
-    """Single chat message widget with original + async translation."""
-
-    _current_style = DEFAULT_STYLE
-    _compact_mode = False
-
-    def __init__(
-        self,
-        msg_id: int,
-        timestamp: str,
-        original: str,
-        source_lang: str,
-        asr_ms: float,
-        parent=None,
-    ):
-        super().__init__(parent)
-        self.msg_id = msg_id
-        self._original = original
-        self._translated = ""
-        self._timestamp = timestamp
-        self._source_lang = source_lang
-        self._asr_ms = asr_ms
-        self._translate_ms = 0.0
-        self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(8, 4, 8, 4)
-        self._layout.setSpacing(2)
-
-        s = self._current_style
-        self._header_label = QLabel(self._build_header_html(s))
-        self._header_label.setFont(
-            QFont(s["original_font_family"], s["original_font_size"])
-        )
-        self._header_label.setTextFormat(Qt.TextFormat.RichText)
-        self._header_label.setWordWrap(True)
-        self._header_label.setStyleSheet("background: transparent;")
-        self._layout.addWidget(self._header_label)
-
-        self._trans_label = QLabel(
-            f'<span style="color:#999; font-style:italic;">{t("translating")}</span>'
-        )
-        self._trans_label.setFont(
-            QFont(s["translation_font_family"], s["translation_font_size"])
-        )
-        self._trans_label.setTextFormat(Qt.TextFormat.RichText)
-        self._trans_label.setWordWrap(True)
-        self._trans_label.setStyleSheet("background: transparent;")
-        self._layout.addWidget(self._trans_label)
-
-    def _build_header_html(self, s):
-        if self._compact_mode:
-            return (
-                f'<span style="color:#6cf;">[{self._source_lang}]</span> '
-                f'<span style="color:{s["original_color"]};">{_escape(self._original)}</span>'
-            )
-        return (
-            f'<span style="color:{s["timestamp_color"]};">[{self._timestamp}]</span> '
-            f'<span style="color:#6cf;">[{self._source_lang}]</span> '
-            f'<span style="color:{s["original_color"]};">{_escape(self._original)}</span> '
-            f'<span style="color:#8b8; font-size:9pt;">ASR {self._asr_ms:.0f}ms</span>'
-        )
-
-    def update_streaming(self, partial_text: str):
-        """Update translation label with partial streaming text (throttled)."""
-        self._pending_streaming = partial_text
-        if not hasattr(self, "_streaming_timer"):
-            self._streaming_timer = QTimer()
-            self._streaming_timer.setSingleShot(True)
-            self._streaming_timer.setInterval(50)
-            self._streaming_timer.timeout.connect(self._flush_streaming)
-        if not self._streaming_timer.isActive():
-            self._flush_streaming()
-            self._streaming_timer.start()
-
-    def _flush_streaming(self):
-        text = getattr(self, "_pending_streaming", None)
-        if text is None:
-            return
-        self._pending_streaming = None
-        s = self._current_style
-        self._trans_label.setText(
-            f'<span style="color:{s["translation_color"]};">&gt; {_escape(text)}</span>'
-        )
-
-    def set_translation(self, translated: str, translate_ms: float):
-        self._translated = translated or ""
-        self._translate_ms = translate_ms
-        # Stop streaming throttle if active
-        if hasattr(self, "_streaming_timer"):
-            self._streaming_timer.stop()
-            self._pending_streaming = None
-        s = self._current_style
-        if translated:
-            if self._compact_mode:
-                self._trans_label.setText(
-                    f'<span style="color:{s["translation_color"]};">&gt; {_escape(translated)}</span>'
-                )
-            else:
-                self._trans_label.setText(
-                    f'<span style="color:{s["translation_color"]};">&gt; {_escape(translated)}</span> '
-                    f'<span style="color:#db8; font-size:9pt;">TL {translate_ms:.0f}ms</span>'
-                )
-        else:
-            self._trans_label.setText(
-                f'<span style="color:#aaa; font-style:italic;">&gt; {t("same_language")}</span>'
-            )
-
-    def apply_style(self, s: dict):
-        self._header_label.setText(self._build_header_html(s))
-        self._header_label.setFont(
-            QFont(s["original_font_family"], s["original_font_size"])
-        )
-        self._trans_label.setFont(
-            QFont(s["translation_font_family"], s["translation_font_size"])
-        )
-        if self._translated:
-            if self._compact_mode:
-                self._trans_label.setText(
-                    f'<span style="color:{s["translation_color"]};">&gt; {_escape(self._translated)}</span>'
-                )
-            else:
-                self._trans_label.setText(
-                    f'<span style="color:{s["translation_color"]};">&gt; {_escape(self._translated)}</span> '
-                    f'<span style="color:#db8; font-size:9pt;">TL {self._translate_ms:.0f}ms</span>'
-                )
-
-    def contextMenuEvent(self, event):
-        menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu { background: #2a2a3a; color: #ddd; border: 1px solid #555; }
-            QMenu::item:selected { background: #444; }
-            QMenu::separator { height: 1px; background: #555; margin: 4px 0; }
-        """)
-        copy_orig = menu.addAction(t("copy_original"))
-        copy_trans = menu.addAction(t("copy_translation"))
-        copy_all = menu.addAction(t("copy_all"))
-        menu.addSeparator()
-        export_menu = menu.addMenu(t("export_menu"))
-        export_orig = export_menu.addAction(t("export_original"))
-        export_trans = export_menu.addAction(t("export_translation"))
-        export_both = export_menu.addAction(t("export_all"))
-        menu.addSeparator()
-        clear_list = menu.addAction(t("clear_list"))
-        action = menu.exec(event.globalPos())
-        if action == copy_orig:
-            QApplication.clipboard().setText(self._original)
-        elif action == copy_trans:
-            QApplication.clipboard().setText(self._translated)
-        elif action == copy_all:
-            QApplication.clipboard().setText(f"{self._original}\n{self._translated}")
-        elif action == clear_list:
-            overlay = self.window()
-            if hasattr(overlay, '_on_clear'):
-                overlay._on_clear()
-        elif action in (export_orig, export_trans, export_both):
-            mode = {export_orig: "original", export_trans: "translation", export_both: "both"}[action]
-            overlay = self.window()
-            if hasattr(overlay, "export_messages"):
-                overlay.export_messages(mode, parent=self)
+_UI_FONT = "Segoe UI"
+_FADE = (0.0, 0.0, 0.22, 0.22, 0.38)
 
 
 def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-_BTN_CSS = """
-    QPushButton {
-        background: rgba(255,255,255,20);
-        border: 1px solid rgba(255,255,255,40);
-        border-radius: 3px;
-        color: #aaa;
-        font-size: 11px;
-        padding: 0 6px;
-    }
-    QPushButton:hover {
-        background: rgba(255,255,255,40);
-        color: #ddd;
-    }
-"""
-
-_BAR_CSS_TPL = """
-    QProgressBar {{
-        background: rgba(255,255,255,15);
-        border: 1px solid rgba(255,255,255,30);
-        border-radius: 3px;
-        text-align: center;
-        font-size: 8pt;
-        color: #aaa;
-    }}
-    QProgressBar::chunk {{
-        background: {color};
-        border-radius: 2px;
-    }}
-"""
+def _blend(fg: str, bg: str, k: float) -> str:
+    if k <= 0:
+        return fg
+    a, b = QColor(fg), QColor(bg)
+    r = round(a.red() + (b.red() - a.red()) * k)
+    g = round(a.green() + (b.green() - a.green()) * k)
+    bl = round(a.blue() + (b.blue() - a.blue()) * k)
+    return QColor(r, g, bl).name()
 
 
-class MonitorBar(QWidget):
-    """Compact system monitor displayed in the overlay."""
+def _rgba(tk, key, alpha):
+    c = QColor(tk[key])
+    c.setAlpha(alpha)
+    return c
+
+
+def _menu(parent, radio=None):
+    from qfluentwidgets import CheckableMenu, MenuIndicatorType, RoundMenu
+    if radio is None:
+        return RoundMenu(parent=parent)
+    kind = MenuIndicatorType.RADIO if radio else MenuIndicatorType.CHECK
+    return CheckableMenu(parent=parent, indicatorType=kind)
+
+
+def _action(menu, text, slot=None, icon=None, checked=None):
+    from qfluentwidgets import Action, FluentIcon
+    a = Action(getattr(FluentIcon, icon), text, menu) if icon else Action(text, menu)
+    if checked is not None:
+        a.setCheckable(True)
+        a.setChecked(checked)
+    if slot is not None:
+        a.triggered.connect(slot)
+    menu.addAction(a)
+    return a
+
+
+def _submenu(parent_menu, title, icon=None, radio=None):
+    from qfluentwidgets import FluentIcon
+    sub = _menu(parent_menu, radio)
+    sub.setTitle(title)
+    if icon:
+        sub.setIcon(getattr(FluentIcon, icon).icon())
+    parent_menu.addMenu(sub)
+    return sub
+
+
+def _icon(name: str, color: str):
+    from qfluentwidgets import FluentIcon
+    return getattr(FluentIcon, name).icon(color=QColor(color))
+
+
+class _IconButton(QToolButton):
+    def __init__(self, icon_name: str, tip: str, parent=None):
+        super().__init__(parent)
+        self._icon_name = icon_name
+        self._tk = None
+        self._active = False
+        self.setToolTip(tip)
+        self.setFixedSize(26, 26)
+        self.setIconSize(QSize(14, 14))
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setAutoRaise(True)
+
+    def set_icon_name(self, name: str):
+        self._icon_name = name
+        self._refresh()
+
+    def set_active(self, active: bool):
+        self._active = active
+        self._refresh()
+
+    def apply_tokens(self, tk):
+        self._tk = tk
+        self._refresh()
+
+    def _refresh(self):
+        tk = self._tk
+        if tk is None:
+            return
+        color = tk["accent"] if self._active else tk["chrome"]
+        self.setIcon(_icon(self._icon_name, color))
+        fg = tk["fg_rgb"]
+        self.setStyleSheet(
+            f"QToolButton {{ background: transparent; border: none; border-radius: 5px; }}"
+            f"QToolButton:hover {{ background: rgba({fg},26); }}"
+            f"QToolButton:pressed {{ background: rgba({fg},16); }}"
+        )
+
+
+class _Chip(QLabel):
+    clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setStyleSheet("background: transparent;")
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setFont(QFont(_UI_FONT, 9))
+        self.setFixedHeight(24)
+        self._tk = None
+        self._src = "auto"
+        self._tgt = "zh"
+        self._model = ""
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(2)
+    def set_state(self, src=None, tgt=None, model=None):
+        if src is not None:
+            self._src = src
+        if tgt is not None:
+            self._tgt = tgt
+        if model is not None:
+            self._model = model
+        self._render()
 
-        row1 = QHBoxLayout()
-        row1.setSpacing(6)
+    def apply_tokens(self, tk):
+        self._tk = tk
+        fg = tk["fg_rgb"]
+        self.setStyleSheet(
+            f"QLabel {{ background: rgba({fg},16); border-radius: 11px; padding: 2px 10px; }}"
+            f"QLabel:hover {{ background: rgba({fg},30); }}"
+        )
+        self._render()
 
-        # MIC bar (hidden when mic is disabled)
-        self._mic_lbl = QLabel("MIC")
-        self._mic_lbl.setFixedWidth(26)
-        self._mic_lbl.setFont(QFont("Consolas", 8))
-        self._mic_lbl.setStyleSheet("color: #888; background: transparent;")
-        self._mic_lbl.setVisible(False)
-        row1.addWidget(self._mic_lbl)
+    def _render(self):
+        tk = self._tk
+        if tk is None:
+            return
+        src = t("asr_lang_auto") if self._src == "auto" else self._src
+        model = _escape(self._model)
+        self.setText(
+            f'<span style="color:{tk["text"]};">{_escape(src)} -&gt; {_escape(self._tgt)}</span>'
+            + (f'&nbsp;&nbsp;<span style="color:{tk["meta"]};">{model}</span>' if model else "")
+        )
 
-        self._mic_bar = QProgressBar()
-        self._mic_bar.setRange(0, 100)
-        self._mic_bar.setFixedHeight(14)
-        self._mic_bar.setTextVisible(True)
-        self._mic_bar.setFormat("%v%")
-        self._mic_bar.setStyleSheet(_BAR_CSS_TPL.format(color="#c586c0"))
-        self._mic_bar.setVisible(False)
-        row1.addWidget(self._mic_bar)
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
 
-        rms_lbl = QLabel("RMS:")
-        rms_lbl.setFixedWidth(26)
-        rms_lbl.setFont(QFont("Consolas", 8))
-        rms_lbl.setStyleSheet("color: #888; background: transparent;")
-        row1.addWidget(rms_lbl)
 
-        self._rms_bar = QProgressBar()
-        self._rms_bar.setRange(0, 100)
-        self._rms_bar.setFixedHeight(14)
-        self._rms_bar.setTextVisible(True)
-        self._rms_bar.setFormat("%v%")
-        self._rms_bar.setStyleSheet(_BAR_CSS_TPL.format(color="#4ec9b0"))
-        row1.addWidget(self._rms_bar)
+class _Level(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(46, 10)
+        self._rms = 0.0
+        self._vad = 0.0
+        self._tk = None
 
-        vad_lbl = QLabel("VAD:")
-        vad_lbl.setFixedWidth(26)
-        vad_lbl.setFont(QFont("Consolas", 8))
-        vad_lbl.setStyleSheet("color: #888; background: transparent;")
-        row1.addWidget(vad_lbl)
+    def set_values(self, rms, vad):
+        rms = max(0.0, min(1.0, rms))
+        if abs(rms - self._rms) > 0.01 or (vad > 0.5) != (self._vad > 0.5):
+            self._rms, self._vad = rms, vad
+            self.update()
 
-        self._vad_bar = QProgressBar()
-        self._vad_bar.setRange(0, 100)
-        self._vad_bar.setFixedHeight(14)
-        self._vad_bar.setTextVisible(True)
-        self._vad_bar.setFormat("%v%")
-        self._vad_bar.setStyleSheet(_BAR_CSS_TPL.format(color="#dcdcaa"))
-        row1.addWidget(self._vad_bar)
+    def apply_tokens(self, tk):
+        self._tk = tk
+        self.update()
 
-        layout.addLayout(row1)
+    def paintEvent(self, e):
+        tk = self._tk
+        if tk is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        speaking = self._vad > 0.5
+        p.setBrush(QColor(tk["ok"]) if speaking else _rgba(tk, "meta", 140))
+        p.drawEllipse(QRectF(0, 2, 6, 6))
+        track = QRectF(10, 4, 36, 2)
+        p.setBrush(_rgba(tk, "meta", 70))
+        p.drawRoundedRect(track, 1, 1)
+        if self._rms > 0:
+            fill = QRectF(track.x(), track.y(), track.width() * self._rms, track.height())
+            p.setBrush(QColor(tk["ok"] if speaking else tk["dim"]))
+            p.drawRoundedRect(fill, 1, 1)
 
-        self._stats_label = QLabel()
-        self._stats_label.setFont(QFont("Consolas", 8))
-        self._stats_label.setStyleSheet("color: #888; background: transparent;")
-        self._stats_label.setTextFormat(Qt.TextFormat.RichText)
-        self._stats_label.setWordWrap(True)
-        layout.addWidget(self._stats_label)
+
+class MonitorBar(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(24)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(14, 0, 22, 2)
+        h.setSpacing(8)
+        self._level = _Level()
+        self._mic = _Level()
+        self._mic.setVisible(False)
+        self._mic.setToolTip("MIC")
+        h.addWidget(self._level)
+        h.addWidget(self._mic)
+        self._device = QLabel()
+        self._device.setFont(QFont(_UI_FONT, 8))
+        h.addWidget(self._device)
+        h.addStretch(1)
+        self._stats = QLabel()
+        self._stats.setFont(QFont(_UI_FONT, 8))
+        self._stats.setTextFormat(Qt.TextFormat.RichText)
+        h.addWidget(self._stats)
 
         self._proc = psutil.Process(os.getpid())
-        self._proc.cpu_percent(interval=None)  # Prime the counter
+        self._proc.cpu_percent(interval=None)
         self._cpu = 0
         self._ram_mb = 0.0
         self._gpu_text = "N/A"
@@ -464,30 +260,32 @@ class MonitorBar(QWidget):
         self._prompt_tokens = 0
         self._completion_tokens = 0
         self._cost = 0.0
+        self._tk = overlay_tokens(DEFAULT_STYLE)
 
         self._sys_timer = QTimer(self)
         self._sys_timer.timeout.connect(self._update_system)
-        self._sys_timer.start(1000)
-        self._update_system()
+        self._sys_timer.start(2000)
+        self.apply_tokens(self._tk)
+
+    def apply_tokens(self, tk):
+        self._tk = tk
+        self._level.apply_tokens(tk)
+        self._mic.apply_tokens(tk)
         self._refresh_stats()
 
     def update_audio(self, rms: float, vad: float, mic_rms=None):
-        self._rms_bar.setValue(min(100, int(rms * 500)))
-        self._vad_bar.setValue(min(100, int(vad * 100)))
-        mic_active = mic_rms is not None
-        if self._mic_lbl.isVisible() != mic_active:
-            self._mic_lbl.setVisible(mic_active)
-            self._mic_bar.setVisible(mic_active)
-        if mic_active:
-            self._mic_bar.setValue(min(100, int(mic_rms * 500)))
+        self._level.set_values(rms * 5, vad)
+        active = mic_rms is not None
+        if self._mic.isVisible() != active:
+            self._mic.setVisible(active)
+        if active:
+            self._mic.set_values(mic_rms * 5, 0.0)
 
     def update_asr_device(self, device: str):
         self._asr_device = device
         self._refresh_stats()
 
-    def update_pipeline_stats(
-        self, asr_count, tl_count, prompt_tokens, completion_tokens, cost=0.0
-    ):
+    def update_pipeline_stats(self, asr_count, tl_count, prompt_tokens, completion_tokens, cost=0.0):
         self._asr_count = asr_count
         self._tl_count = tl_count
         self._prompt_tokens = prompt_tokens
@@ -496,425 +294,252 @@ class MonitorBar(QWidget):
         self._refresh_stats()
 
     def _update_system(self):
+        if not self.isVisible():
+            return
         try:
-            self._cpu = int(self._proc.cpu_percent(interval=None) / os.cpu_count())
+            self._cpu = int(self._proc.cpu_percent(interval=None) / (os.cpu_count() or 1))
             self._ram_mb = self._proc.memory_info().rss / 1024 / 1024
         except Exception:
             pass
         try:
             import torch
-
             if torch.cuda.is_available():
-                alloc = torch.cuda.memory_allocated() / 1024 / 1024
-                self._gpu_text = f"{alloc:.0f}MB"
+                self._gpu_text = f"{torch.cuda.memory_allocated() / 1024 / 1024:.0f} MB"
             else:
                 self._gpu_text = "N/A"
         except Exception:
             self._gpu_text = "N/A"
-        self._refresh_stats()
+        self._refresh_tooltip()
+
+    def _refresh_tooltip(self):
+        self.setToolTip(
+            f"CPU {self._cpu}%   RAM {self._ram_mb:.0f} MB   GPU {self._gpu_text}\n"
+            f"Tokens {self._prompt_tokens} in / {self._completion_tokens} out"
+        )
 
     def _refresh_stats(self):
+        tk = self._tk
+        dev = self._asr_device
+        dev_color = tk["ok"] if "cuda" in dev.lower() else tk["meta"]
+        self._device.setText(dev)
+        self._device.setStyleSheet(f"color: {dev_color}; background: transparent;")
         total = self._prompt_tokens + self._completion_tokens
-        tokens_str = f"{total / 1000:.1f}k" if total >= 1000 else str(total)
-        dev_str = ""
-        if self._asr_device:
-            dev_color = "#4ec9b0" if "cuda" in self._asr_device.lower() else "#dcdcaa"
-            dev_str = (
-                f'<span style="color:{dev_color};">{self._asr_device}</span> '
-                f'<span style="color:#555;">|</span> '
-            )
-        cost_str = ""
+        tok = f"{total / 1000:.1f}k" if total >= 1000 else str(total)
+
+        def kv(k, v):
+            return f'<span style="color:{tk["meta"]};">{k}</span>&nbsp;<span style="color:{tk["dim"]};">{v}</span>'
+
+        parts = [kv("ASR", self._asr_count), kv("TL", self._tl_count), kv("tok", tok)]
         if self._cost > 0:
             from i18n import get_lang
             symbol = "¥" if get_lang() == "zh" else "$"
-            cost_str = f' <span style="color:#fa5;">{symbol}{self._cost:.4f}</span>'
-        self._stats_label.setText(
-            f"{dev_str}"
-            f'<span style="color:#6cf;">CPU</span> {self._cpu}% '
-            f'<span style="color:#6cf;">RAM</span> {self._ram_mb:.0f}MB '
-            f'<span style="color:#6cf;">GPU</span> {self._gpu_text} '
-            f'<span style="color:#555;">|</span> '
-            f'<span style="color:#8b8;">ASR</span> {self._asr_count} '
-            f'<span style="color:#db8;">TL</span> {self._tl_count} '
-            f'<span style="color:#c9c;">Tok</span> {tokens_str} '
-            f'<span style="color:#666;">({self._prompt_tokens}\u2191{self._completion_tokens}\u2193)</span>'
-            f'{cost_str}'
-        )
+            parts.append(f'<span style="color:{tk["cost"]};">{symbol}{self._cost:.4f}</span>')
+        self._stats.setText("&nbsp;&nbsp;&nbsp;".join(parts))
+        self._stats.setStyleSheet("background: transparent;")
+        self._refresh_tooltip()
 
 
-class _DragArea(QWidget):
-    """Small draggable area (title + grip)."""
+class ChatMessage(QWidget):
+    def __init__(self, msg_id, timestamp, original, source_lang, asr_ms, overlay, parent=None):
+        super().__init__(parent)
+        self.msg_id = msg_id
+        self._overlay = overlay
+        self._original = original
+        self._translated = ""
+        self._timestamp = timestamp
+        self._source_lang = source_lang
+        self._asr_ms = asr_ms
+        self._translate_ms = None
+        self._state = "pending"
+        self._partial = ""
+        self._fade = 0.0
+        self._hover = False
+        self._stream_timer = None
 
-    drag_finished = pyqtSignal()
+        v = QVBoxLayout(self)
+        v.setContentsMargins(14, 7, 14, 7)
+        v.setSpacing(1)
+        self._main = QLabel()
+        self._main.setWordWrap(True)
+        self._main.setTextFormat(Qt.TextFormat.RichText)
+        self._main.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        v.addWidget(self._main)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self._sub = QLabel()
+        self._sub.setWordWrap(True)
+        self._sub.setTextFormat(Qt.TextFormat.RichText)
+        row.addWidget(self._sub, 1)
+        self._meta = QLabel()
+        self._meta.setFont(QFont(_UI_FONT, 8))
+        self._meta.setVisible(False)
+        row.addWidget(self._meta, 0, Qt.AlignmentFlag.AlignTop)
+        v.addLayout(row)
+        self.apply_style()
+
+    @property
+    def _style(self):
+        return self._overlay._style
+
+    @property
+    def _tk(self):
+        return self._overlay._tk
+
+    def set_fade(self, k: float):
+        if k != self._fade:
+            self._fade = k
+            self._render()
+
+    def apply_style(self):
+        s = self._style
+        self._main.setFont(QFont(s["translation_font_family"], s["translation_font_size"]))
+        self._sub.setFont(QFont(s["original_font_family"], s["original_font_size"]))
+        self._render()
+
+    def _color(self, key):
+        return _blend(self._tk[key], self._tk["bg"], self._fade)
+
+    def _render(self):
+        tk = self._tk
+        orig = _escape(self._original)
+        text = self._partial if self._state == "streaming" else self._translated
+        if self._state == "pending":
+            main = f'<span style="color:{tk["meta"]};">...</span>'
+            sub = f'<span style="color:{self._color("dim")};">{orig}</span>'
+        elif self._state == "same":
+            main = f'<span style="color:{self._color("text")};">{orig}</span>'
+            sub = ""
+        elif text.startswith("[") and text.endswith("]"):
+            main = f'<span style="color:{tk["error"]};">{_escape(text[1:-1])}</span>'
+            sub = f'<span style="color:{self._color("dim")};">{orig}</span>'
+        else:
+            main = f'<span style="color:{self._color("text")};">{_escape(text)}</span>'
+            sub = f'<span style="color:{self._color("dim")};">{orig}</span>'
+        self._main.setText(main)
+        self._sub.setText(sub)
+        self._sub.setVisible(bool(sub))
+        self._render_meta()
+
+    def _render_meta(self):
+        show = self._hover and not self._overlay._compact
+        self._meta.setVisible(show)
+        if not show:
+            return
+        bits = [self._timestamp, self._source_lang, f"ASR {self._asr_ms:.0f}ms"]
+        if self._translate_ms:
+            bits.append(f"TL {self._translate_ms:.0f}ms")
+        self._meta.setText("  ".join(bits))
+        self._meta.setStyleSheet(f"color: {self._tk['meta']}; background: transparent;")
+
+    def enterEvent(self, e):
+        self._hover = True
+        self._render_meta()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self._render_meta()
+
+    def update_streaming(self, partial_text: str):
+        self._partial = partial_text
+        self._state = "streaming"
+        if self._stream_timer is None:
+            self._stream_timer = QTimer(self)
+            self._stream_timer.setSingleShot(True)
+            self._stream_timer.setInterval(50)
+            self._stream_timer.timeout.connect(self._render)
+        if not self._stream_timer.isActive():
+            self._render()
+            self._stream_timer.start()
+
+    def set_translation(self, translated: str, translate_ms: float):
+        if self._stream_timer is not None:
+            self._stream_timer.stop()
+        self._translated = translated or ""
+        self._translate_ms = translate_ms
+        self._state = "done" if translated else "same"
+        self._render()
+
+    def contextMenuEvent(self, event):
+        menu = _menu(self)
+        clip = QApplication.clipboard()
+        _action(menu, t("copy_translation"), lambda: clip.setText(self._translated), "COPY")
+        _action(menu, t("copy_original"), lambda: clip.setText(self._original))
+        _action(menu, t("copy_all"), lambda: clip.setText(f"{self._original}\n{self._translated}"))
+        menu.addSeparator()
+        self._overlay._add_export_menu(menu)
+        _action(menu, t("clear_list"), self._overlay._on_clear, "BROOM")
+        menu.exec(event.globalPos())
+
+
+class _Header(QWidget):
+    drag_finished = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
         self._drag_pos = None
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_pos = (
-                event.globalPosition().toPoint()
-                - self.window().frameGeometry().topLeft()
-            )
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = e.globalPosition().toPoint() - self.window().frameGeometry().topLeft()
 
-    def mouseMoveEvent(self, event):
-        if self._drag_pos and event.buttons() & Qt.MouseButton.LeftButton:
-            self.window().move(event.globalPosition().toPoint() - self._drag_pos)
+    def mouseMoveEvent(self, e):
+        if self._drag_pos is not None and e.buttons() & Qt.MouseButton.LeftButton:
+            self.window().move(e.globalPosition().toPoint() - self._drag_pos)
 
-    def mouseReleaseEvent(self, event):
-        if self._drag_pos:
+    def mouseReleaseEvent(self, e):
+        if self._drag_pos is not None:
             self._drag_pos = None
             self.drag_finished.emit()
 
-
-_COMBO_CSS = """
-    QComboBox {
-        background: rgba(255,255,255,20);
-        border: 1px solid rgba(255,255,255,40);
-        border-radius: 3px;
-        color: #aaa;
-        font-size: 11px;
-        padding: 0 4px;
-    }
-    QComboBox:hover { background: rgba(255,255,255,40); color: #ddd; }
-    QComboBox::drop-down { border: none; width: 14px; }
-    QComboBox::down-arrow { image: none; border: none; }
-    QComboBox QAbstractItemView {
-        background: #2a2a3a; color: #ccc; selection-background-color: #444;
-    }
-"""
-
-_CHECK_CSS = (
-    "QCheckBox { color: #888; background: transparent; spacing: 3px; }"
-    "QCheckBox::indicator { width: 12px; height: 12px; }"
-)
-
-
-class DragHandle(QWidget):
-    """Top bar: row1=title+buttons, row2=checkboxes+combos."""
-
-    settings_clicked = pyqtSignal()
-    subtitle_clicked = pyqtSignal()
-    click_through_toggled = pyqtSignal(bool)
-    topmost_toggled = pyqtSignal(bool)
-    auto_scroll_toggled = pyqtSignal(bool)
-    taskbar_toggled = pyqtSignal(bool)
-    target_language_changed = pyqtSignal(str)
-    source_language_changed = pyqtSignal(str)
-    model_changed = pyqtSignal(int)
-    start_clicked = pyqtSignal()
-    stop_clicked = pyqtSignal()
-    clear_clicked = pyqtSignal()
-    hide_clicked = pyqtSignal()
-    quit_clicked = pyqtSignal()
-    mode_changed = pyqtSignal(str)  # "full" or "compact"
-    position_changed = pyqtSignal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._mode = "full"
-        self.setFixedHeight(62)
-        self.setStyleSheet("background: rgba(60, 60, 80, 200); border-radius: 4px;")
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 2, 8, 2)
-        outer.setSpacing(2)
-
-        # Row 1: drag title + action buttons
-        row1 = QHBoxLayout()
-        row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(3)
-
-        drag = _DragArea()
-        drag.drag_finished.connect(self.position_changed)
-        drag.setStyleSheet("background: transparent;")
-        drag_layout = QHBoxLayout(drag)
-        drag_layout.setContentsMargins(0, 0, 4, 0)
-        drag_layout.setSpacing(6)
-
-        title = QLabel("\u2630 LiveTranslate")
-        title.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
-        title.setStyleSheet("color: #aaa; background: transparent;")
-        drag_layout.addWidget(title)
-        drag_layout.addStretch()
-        row1.addWidget(drag, 1)
-
-        def _btn(text, tip=None):
-            b = QPushButton(text)
-            b.setFixedHeight(20)
-            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            b.setFont(QFont("Consolas", 8))
-            b.setStyleSheet(_BTN_CSS)
-            if tip:
-                b.setToolTip(tip)
-            return b
-
-        hide_btn = _btn(t("hide"))
-        hide_btn.clicked.connect(self.hide_clicked.emit)
-        row1.addWidget(hide_btn)
-
-        self._subtitle_btn = _btn(t("subtitle"))
-        self._subtitle_btn.clicked.connect(self.subtitle_clicked.emit)
-        row1.addWidget(self._subtitle_btn)
-
-        self._running = False
-        self._start_stop_btn = _btn(t("paused"))
-        self._start_stop_btn.clicked.connect(self._on_start_stop)
-        row1.addWidget(self._start_stop_btn)
-
-        self._clear_btn = _btn(t("clear"))
-        self._clear_btn.clicked.connect(self.clear_clicked.emit)
-        row1.addWidget(self._clear_btn)
-
-        # Mode toggle button
-        self._mode_btn = _btn(t("mode_full"))
-        self._mode_btn.clicked.connect(self._toggle_mode)
-        row1.addWidget(self._mode_btn)
-
-        settings_btn = _btn(t("settings"))
-        settings_btn.clicked.connect(self.settings_clicked.emit)
-        row1.addWidget(settings_btn)
-
-        quit_btn = _btn(t("quit"))
-        quit_btn.setStyleSheet(
-            _BTN_CSS.replace("rgba(255,255,255,20)", "rgba(200,60,60,40)").replace(
-                "rgba(255,255,255,40)", "rgba(200,60,60,80)"
-            )
-        )
-        quit_btn.clicked.connect(self.quit_clicked.emit)
-        row1.addWidget(quit_btn)
-
-        outer.addLayout(row1)
-
-        # Row 2 area: checkboxes (row 2a) + model/lang combos (row 2b)
-        self._row2_widget = QWidget()
-        self._row2_widget.setStyleSheet("background: transparent;")
-        row2_outer = QVBoxLayout(self._row2_widget)
-        row2_outer.setContentsMargins(0, 0, 0, 0)
-        row2_outer.setSpacing(2)
-
-        # Row 2a: checkboxes
-        row2a = QHBoxLayout()
-        row2a.setContentsMargins(0, 0, 0, 0)
-        row2a.setSpacing(6)
-
-        self._ct_check = QCheckBox(t("click_through"))
-        self._ct_check.setFont(QFont("Consolas", 8))
-        self._ct_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._ct_check.setStyleSheet(_CHECK_CSS)
-        self._ct_check.toggled.connect(self.click_through_toggled.emit)
-        row2a.addWidget(self._ct_check)
-
-        self._topmost_check = QCheckBox(t("top_most"))
-        self._topmost_check.setFont(QFont("Consolas", 8))
-        self._topmost_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._topmost_check.setStyleSheet(_CHECK_CSS)
-        self._topmost_check.setChecked(True)
-        self._topmost_check.toggled.connect(self.topmost_toggled.emit)
-        row2a.addWidget(self._topmost_check)
-
-        self._auto_scroll = QCheckBox(t("auto_scroll"))
-        self._auto_scroll.setFont(QFont("Consolas", 8))
-        self._auto_scroll.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._auto_scroll.setStyleSheet(_CHECK_CSS)
-        self._auto_scroll.setChecked(True)
-        self._auto_scroll.toggled.connect(self.auto_scroll_toggled.emit)
-        row2a.addWidget(self._auto_scroll)
-
-        self._taskbar_check = QCheckBox(t("taskbar"))
-        self._taskbar_check.setFont(QFont("Consolas", 8))
-        self._taskbar_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._taskbar_check.setStyleSheet(_CHECK_CSS)
-        self._taskbar_check.setChecked(False)
-        self._taskbar_check.toggled.connect(self.taskbar_toggled.emit)
-        row2a.addWidget(self._taskbar_check)
-
-        row2a.addStretch()
-        row2_outer.addLayout(row2a)
-
-        # Row 2b: model + source language + target language combos (stretch to fill)
-        row2b = QHBoxLayout()
-        row2b.setContentsMargins(0, 0, 0, 0)
-        row2b.setSpacing(4)
-
-        _lbl_css = "color: #888; background: transparent;"
-        _lbl_font = QFont("Consolas", 8)
-        _combo_font = QFont("Consolas", 8)
-
-        model_lbl = QLabel(t("model_label"))
-        model_lbl.setFont(_lbl_font)
-        model_lbl.setStyleSheet(_lbl_css)
-        row2b.addWidget(model_lbl)
-
-        self._model_combo = QComboBox()
-        self._model_combo.setFixedHeight(18)
-        self._model_combo.setFont(_combo_font)
-        self._model_combo.setStyleSheet(_COMBO_CSS)
-        self._model_combo.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        self._model_combo.currentIndexChanged.connect(self.model_changed.emit)
-        row2b.addWidget(self._model_combo, 3)
-
-        src_lbl = QLabel(t("source_label"))
-        src_lbl.setFont(_lbl_font)
-        src_lbl.setStyleSheet(_lbl_css)
-        row2b.addWidget(src_lbl)
-
-        self._source_lang = QComboBox()
-        self._source_lang.setFixedHeight(18)
-        self._source_lang.setFont(_combo_font)
-        self._source_lang.setStyleSheet(_COMBO_CSS)
-        self._source_lang.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        for code, native in LANGUAGES:
-            label = t("asr_lang_auto") if code == "auto" else native
-            self._source_lang.addItem(f"{code} - {label}", code)
-        self._source_lang.currentIndexChanged.connect(
-            lambda idx: self.source_language_changed.emit(
-                self._source_lang.currentData() or "auto"
-            )
-        )
-        row2b.addWidget(self._source_lang, 2)
-
-        tgt_lbl = QLabel(t("target_label"))
-        tgt_lbl.setFont(_lbl_font)
-        tgt_lbl.setStyleSheet(_lbl_css)
-        row2b.addWidget(tgt_lbl)
-
-        self._target_lang = QComboBox()
-        self._target_lang.setFixedHeight(18)
-        self._target_lang.setFont(_combo_font)
-        self._target_lang.setStyleSheet(_COMBO_CSS)
-        self._target_lang.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        for code, native in LANGUAGES:
-            if code == "auto":
-                continue
-            self._target_lang.addItem(f"{code} - {native}", code)
-        self._target_lang.currentIndexChanged.connect(
-            lambda idx: self.target_language_changed.emit(
-                self._target_lang.currentData() or "zh"
-            )
-        )
-        row2b.addWidget(self._target_lang, 2)
-
-        row2_outer.addLayout(row2b)
-
-        outer.addWidget(self._row2_widget)
-
-    def _on_start_stop(self):
-        if self._running:
-            self.stop_clicked.emit()
-        else:
-            self.start_clicked.emit()
-
-    _PAUSED_CSS = _BTN_CSS.replace(
-        "rgba(255,255,255,20)", "rgba(220,180,60,50)"
-    ).replace("color: #aaa", "color: #ddb")
-
-    def set_target_language(self, lang: str):
-        idx = self._target_lang.findData(lang)
-        if idx >= 0:
-            self._target_lang.blockSignals(True)
-            self._target_lang.setCurrentIndex(idx)
-            self._target_lang.blockSignals(False)
-
-    def set_source_language(self, lang: str):
-        idx = self._source_lang.findData(lang)
-        if idx >= 0:
-            self._source_lang.blockSignals(True)
-            self._source_lang.setCurrentIndex(idx)
-            self._source_lang.blockSignals(False)
-
-    def set_models(self, models: list, active_index: int = 0):
-        self._model_combo.blockSignals(True)
-        self._model_combo.clear()
-        for m in models:
-            self._model_combo.addItem(m.get("name", m.get("model", "?")))
-        if 0 <= active_index < self._model_combo.count():
-            self._model_combo.setCurrentIndex(active_index)
-        self._model_combo.blockSignals(False)
-
-    @property
-    def auto_scroll(self) -> bool:
-        return self._auto_scroll.isChecked()
-
-    def set_running(self, running: bool):
-        self._running = running
-        if running:
-            self._start_stop_btn.setText(t("running"))
-            self._start_stop_btn.setStyleSheet(_BTN_CSS)
-        else:
-            self._start_stop_btn.setText(t("paused"))
-            self._start_stop_btn.setStyleSheet(self._PAUSED_CSS)
-
-    def _toggle_mode(self):
-        new_mode = "compact" if self._mode == "full" else "full"
-        self._apply_mode(new_mode)
-        self.mode_changed.emit(new_mode)
-
-    def _apply_mode(self, mode: str):
-        self._mode = mode
-        compact = mode == "compact"
-        self._row2_widget.setVisible(not compact)
-        self._clear_btn.setVisible(not compact)
-        self._subtitle_btn.setVisible(not compact)
-        self._mode_btn.setText(t("mode_compact") if compact else t("mode_full"))
-        self.setFixedHeight(24 if compact else 62)
-
-    def set_mode(self, mode: str):
-        if mode != self._mode:
-            self._apply_mode(mode)
-
-    def set_subtitle_checked(self, checked: bool):
-        self._subtitle_btn.setStyleSheet(
-            _BTN_CSS.replace("rgba(255,255,255,20)", "rgba(80,180,80,40)").replace(
-                "rgba(255,255,255,40)", "rgba(80,180,80,80)"
-            ) if checked else _BTN_CSS
-        )
+    def mouseDoubleClickEvent(self, e):
+        w = self.window()
+        if hasattr(w, "toggle_mode"):
+            w.toggle_mode()
 
 
 class SubtitleOverlay(QWidget):
-    """Chat-style overlay window for displaying live transcription."""
+    add_message_signal = Signal(int, str, str, str, float)
+    update_translation_signal = Signal(int, str, float)
+    update_streaming_signal = Signal(int, str)
+    clear_signal = Signal()
+    update_monitor_signal = Signal(float, float, object)
+    update_stats_signal = Signal(int, int, int, int, float)
+    update_asr_device_signal = Signal(str)
 
-    add_message_signal = pyqtSignal(int, str, str, str, float)
-    update_translation_signal = pyqtSignal(int, str, float)
-    update_streaming_signal = pyqtSignal(int, str)
-    clear_signal = pyqtSignal()
-    # Monitor signals (thread-safe)
-    update_monitor_signal = pyqtSignal(float, float, object)
-    update_stats_signal = pyqtSignal(int, int, int, int, float)
-    update_asr_device_signal = pyqtSignal(str)
+    settings_requested = Signal()
+    target_language_changed = Signal(str)
+    source_language_changed = Signal(str)
+    model_switch_requested = Signal(int)
+    start_requested = Signal()
+    stop_requested = Signal()
+    hide_requested = Signal()
+    quit_requested = Signal()
+    subtitle_toggled = Signal()
+    mode_changed = Signal(str)
+    position_changed = Signal()
+    option_toggled = Signal(str, bool)
 
-    settings_requested = pyqtSignal()
-    target_language_changed = pyqtSignal(str)
-    source_language_changed = pyqtSignal(str)
-    model_switch_requested = pyqtSignal(int)
-    start_requested = pyqtSignal()
-    stop_requested = pyqtSignal()
-    hide_requested = pyqtSignal()
-    quit_requested = pyqtSignal()
-    subtitle_toggled = pyqtSignal()
-    mode_changed = pyqtSignal(str)  # "full" or "compact"
-    position_changed = pyqtSignal()
-
-    def __init__(self, config):
+    def __init__(self, config=None):
         super().__init__()
         self._config = config
         self._messages = {}
         self._max_messages = 50
-        self._click_through = False
+        self._options = {"topmost": True, "click_through": False, "auto_scroll": True, "taskbar": False}
+        self._compact = False
+        self._running = False
+        self._subtitle_on = False
+        self._models = []
+        self._model_index = 0
+        self._src = "auto"
+        self._tgt = "zh"
         self._height_before_compact = None
         self._mode_anim = None
+        self._style = dict(DEFAULT_STYLE)
+        self._tk = overlay_tokens(DEFAULT_STYLE)
         self._pos_save_timer = QTimer(self)
         self._pos_save_timer.setSingleShot(True)
         self._pos_save_timer.setInterval(500)
-        self._pos_save_timer.timeout.connect(lambda: self.position_changed.emit())
+        self._pos_save_timer.timeout.connect(self.position_changed.emit)
         self._last_saved_geo = None
         self._setup_ui()
 
@@ -928,101 +553,114 @@ class SubtitleOverlay(QWidget):
 
     def _setup_ui(self):
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
+            Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
         )
         self.setWindowTitle("LiveTranslate")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
-        screen = QApplication.primaryScreen()
-        geo = screen.availableGeometry()
-        width = 620
-        height = 500
-        x = geo.right() - width - 20
-        y = geo.bottom() - height - 60
-        self.setGeometry(x, y, width, height)
-        self.setMinimumSize(480, 200)
+        geo = QApplication.primaryScreen().availableGeometry()
+        width, height = 560, 420
+        self.setGeometry(geo.right() - width - 20, geo.bottom() - height - 60, width, height)
+        self.setMinimumSize(360, 120)
 
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        self._container = QWidget()
-        self._container.setStyleSheet(
-            "background-color: rgba(15, 15, 25, 200); border-radius: 8px;"
-        )
+        self._header = _Header()
+        self._header.setFixedHeight(38)
+        self._header.drag_finished.connect(self.position_changed)
+        hh = QHBoxLayout(self._header)
+        hh.setContentsMargins(12, 0, 8, 0)
+        hh.setSpacing(2)
+        self._chip = _Chip()
+        self._chip.clicked.connect(self._show_chip_menu)
+        hh.addWidget(self._chip)
+        hh.addStretch(1)
 
-        container_layout = QVBoxLayout(self._container)
-        container_layout.setContentsMargins(4, 4, 4, 4)
-        container_layout.setSpacing(0)
+        self._run_btn = _IconButton("PLAY", t("running"))
+        self._run_btn.clicked.connect(self._on_start_stop)
+        self._sub_btn = _IconButton("FONT", t("subtitle"))
+        self._sub_btn.clicked.connect(self.subtitle_toggled.emit)
+        self._set_btn = _IconButton("SETTING", t("settings"))
+        self._set_btn.clicked.connect(self.settings_requested.emit)
+        self._more_btn = _IconButton("MORE", "")
+        self._more_btn.clicked.connect(self._show_more_menu)
+        self._hide_btn = _IconButton("HIDE", t("hide"))
+        self._hide_btn.clicked.connect(self.hide_requested.emit)
+        self._buttons = [self._run_btn, self._sub_btn, self._set_btn, self._more_btn, self._hide_btn]
+        for b in self._buttons:
+            hh.addWidget(b)
+        root.addWidget(self._header)
 
-        # Drag handle
-        self._handle = DragHandle()
-        self._handle.settings_clicked.connect(self.settings_requested.emit)
-        self._handle.subtitle_clicked.connect(self.subtitle_toggled.emit)
-        self._handle.click_through_toggled.connect(self._set_click_through)
-        self._handle.topmost_toggled.connect(self._set_topmost)
-        self._handle.taskbar_toggled.connect(self._set_taskbar)
-        self._handle.target_language_changed.connect(self.target_language_changed.emit)
-        self._handle.source_language_changed.connect(self.source_language_changed.emit)
-        self._handle.model_changed.connect(self.model_switch_requested.emit)
-        self._handle.start_clicked.connect(self.start_requested.emit)
-        self._handle.stop_clicked.connect(self.stop_requested.emit)
-        self._handle.hide_clicked.connect(self.hide_requested.emit)
-        self._handle.clear_clicked.connect(self._on_clear)
-        self._handle.quit_clicked.connect(self.quit_requested.emit)
-        self._handle.mode_changed.connect(self._on_mode_changed)
-        self._handle.position_changed.connect(self.position_changed)
-        container_layout.addWidget(self._handle)
-
-        # Monitor bar (collapsible)
-        self._monitor = MonitorBar()
-        container_layout.addWidget(self._monitor)
-
-        # Scroll area
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._scroll.setStyleSheet("""
-            QScrollArea { border: none; background: transparent; }
-            QScrollBar:vertical {
-                width: 6px; background: transparent;
-            }
-            QScrollBar::handle:vertical {
-                background: rgba(255,255,255,60); border-radius: 3px;
-                min-height: 20px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0;
-            }
-        """)
-
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self._msg_container = QWidget()
         self._msg_container.setStyleSheet("background: transparent;")
         self._msg_layout = QVBoxLayout(self._msg_container)
-        self._msg_layout.setContentsMargins(0, 0, 0, 0)
-        self._msg_layout.setSpacing(2)
+        self._msg_layout.setContentsMargins(0, 4, 0, 4)
+        self._msg_layout.setSpacing(0)
         self._msg_layout.addStretch()
-
+        self._empty = QLabel()
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty.setFont(QFont(_UI_FONT, 9))
+        self._msg_layout.addWidget(self._empty)
+        self._msg_layout.addStretch()
         self._scroll.setWidget(self._msg_container)
-        container_layout.addWidget(self._scroll)
+        root.addWidget(self._scroll, 1)
 
-        grip_row = QHBoxLayout()
-        grip_row.addStretch()
+        self._monitor = MonitorBar()
+        root.addWidget(self._monitor)
+
         self._grip = QSizeGrip(self)
-        self._grip.setFixedSize(16, 16)
+        self._grip.setFixedSize(14, 14)
         self._grip.setStyleSheet("background: transparent;")
-        grip_row.addWidget(self._grip)
-        container_layout.addLayout(grip_row)
-
-        main_layout.addWidget(self._container)
 
         self._ct_timer = QTimer(self)
         self._ct_timer.timeout.connect(self._check_click_through)
-        self._ct_timer.start(50)
+        self.apply_style(DEFAULT_STYLE)
+        self._update_empty()
+
+    def paintEvent(self, e):
+        s, tk = self._style, self._tk
+        r = float(s.get("border_radius", 8))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, r, r)
+        bg = QColor(tk["bg"])
+        bg.setAlpha(int(s.get("bg_opacity", 240)))
+        p.fillPath(path, bg)
+        hdr = QColor(tk["header"])
+        hdr.setAlpha(int(s.get("header_opacity", 230)))
+        p.save()
+        p.setClipRect(QRectF(0, 0, self.width(), self._header.height()))
+        p.fillPath(path, hdr)
+        p.restore()
+        edge = QColor(tk["text"])
+        edge.setAlpha(28)
+        p.setPen(edge)
+        p.drawPath(path)
+        dot = _rgba(tk, "meta", 120)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(dot)
+        x0, y0 = self.width() - 6, self.height() - 6
+        for dx, dy in ((0, 0), (-4, 0), (0, -4)):
+            p.drawEllipse(QRectF(x0 + dx - 1, y0 + dy - 1, 2, 2))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._grip.move(self.width() - self._grip.width(), self.height() - self._grip.height())
+        self._grip.raise_()
+        self._schedule_pos_save()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._schedule_pos_save()
 
     def _schedule_pos_save(self):
         if not self.isVisible():
@@ -1032,205 +670,276 @@ class SubtitleOverlay(QWidget):
             self._last_saved_geo = geo
             self._pos_save_timer.start()
 
-    def moveEvent(self, event):
-        super().moveEvent(event)
-        self._schedule_pos_save()
+    def _update_empty(self):
+        has = bool(self._messages)
+        self._empty.setVisible(not has)
+        if not has:
+            self._empty.setText(t("ov_listening") if self._running else t("ov_paused"))
+            self._empty.setStyleSheet(f"color: {self._tk['meta']}; background: transparent;")
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._schedule_pos_save()
+    def _show_chip_menu(self):
+        menu = _menu(self, radio=True)
+        src_menu = _submenu(menu, t("source_label").rstrip(":： "), "MICROPHONE", radio=True)
+        tgt_menu = _submenu(menu, t("target_label").rstrip(":： "), "LANGUAGE", radio=True)
+        for m in (src_menu, tgt_menu):
+            m.setMaxVisibleItems(14)
+        for code, native in LANGUAGES:
+            label = t("asr_lang_auto") if code == "auto" else f"{native} ({code})"
+            _action(src_menu, label, lambda _=False, c=code: self._pick_source(c), checked=code == self._src)
+            if code != "auto":
+                _action(tgt_menu, label, lambda _=False, c=code: self._pick_target(c), checked=code == self._tgt)
+        if self._models:
+            menu.addSeparator()
+            for i, m in enumerate(self._models):
+                _action(menu, m.get("name", m.get("model", "?")),
+                        lambda _=False, idx=i: self._pick_model(idx), checked=i == self._model_index)
+        menu.exec(self._chip.mapToGlobal(QPoint(0, self._chip.height() + 4)))
 
-    def set_running(self, running: bool):
-        self._handle.set_running(running)
+    def _pick_source(self, code):
+        self.set_source_language(code)
+        self.source_language_changed.emit(code)
 
-    def _set_topmost(self, enabled: bool):
-        flags = self.windowFlags()
-        if enabled:
-            flags |= Qt.WindowType.WindowStaysOnTopHint
-        else:
-            flags &= ~Qt.WindowType.WindowStaysOnTopHint
-        self.setWindowFlags(flags)
-        self.show()
+    def _pick_target(self, code):
+        self.set_target_language(code)
+        self.target_language_changed.emit(code)
 
-    def _set_taskbar(self, enabled: bool):
-        flags = self.windowFlags()
-        if enabled:
-            flags &= ~Qt.WindowType.Tool
-        else:
-            flags |= Qt.WindowType.Tool
-        self.setWindowFlags(flags)
-        self.show()
+    def _pick_model(self, idx):
+        self._model_index = idx
+        self._sync_chip()
+        self.model_switch_requested.emit(idx)
+
+    def _add_export_menu(self, menu):
+        sub = _submenu(menu, t("export_menu"), "SAVE")
+        _action(sub, t("export_translation"), lambda: self.export_messages("translation"))
+        _action(sub, t("export_original"), lambda: self.export_messages("original"))
+        _action(sub, t("export_all"), lambda: self.export_messages("both"))
+        return sub
+
+    def _show_more_menu(self):
+        menu = _menu(self, radio=False)
+        for name in OPTIONS:
+            _action(menu, t(_OPTION_LABELS[name]), lambda v=False, n=name: self.set_option(n, v),
+                    checked=self._options[name])
+        _action(menu, t("mode_compact"),
+                lambda v=False: self.set_mode("compact" if v else "full", emit=True), checked=self._compact)
+        menu.addSeparator()
+        _action(menu, t("clear"), self._on_clear, "BROOM")
+        self._add_export_menu(menu)
+        menu.addSeparator()
+        _action(menu, t("quit"), self.quit_requested.emit, "POWER_BUTTON")
+        menu.view.setMinimumWidth(menu.view.width() + 48)
+        menu.adjustSize()
+        menu.exec(self._more_btn.mapToGlobal(QPoint(0, self._more_btn.height() + 4)))
+
+    def option(self, name: str) -> bool:
+        return self._options[name]
+
+    def set_option(self, name: str, value: bool):
+        value = bool(value)
+        if self._options.get(name) == value:
+            return
+        self._options[name] = value
+        if name == "topmost":
+            self._set_window_flag(Qt.WindowType.WindowStaysOnTopHint, value)
+        elif name == "taskbar":
+            self._set_window_flag(Qt.WindowType.Tool, not value)
+        elif name == "click_through":
+            self._set_click_through(value)
+        elif name == "auto_scroll" and value:
+            self._scroll_to_bottom()
+        self.option_toggled.emit(name, value)
+
+    def _set_window_flag(self, flag, on):
+        visible = self.isVisible()
+        self.setWindowFlag(flag, on)
+        if visible:
+            self.show()
 
     def _set_click_through(self, enabled: bool):
-        self._click_through = enabled
-        if not enabled:
-            hwnd = int(self.winId())
-            style = ctypes.windll.user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
-            if style & _WS_EX_TRANSPARENT:
-                ctypes.windll.user32.SetWindowLongW(
-                    hwnd, _GWL_EXSTYLE, style & ~_WS_EX_TRANSPARENT
-                )
-
-    def _check_click_through(self):
-        if not self._click_through:
+        if enabled:
+            self._ct_timer.start(50)
             return
-        cursor = QCursor.pos()
-        local = self.mapFromGlobal(cursor)
+        self._ct_timer.stop()
         hwnd = int(self.winId())
         style = ctypes.windll.user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+        if style & _WS_EX_TRANSPARENT:
+            ctypes.windll.user32.SetWindowLongW(hwnd, _GWL_EXSTYLE, style & ~_WS_EX_TRANSPARENT)
 
-        scroll_top = self._scroll.mapTo(self, QPoint(0, 0)).y()
-        in_header = 0 <= local.x() <= self.width() and 0 <= local.y() < scroll_top
+    def _check_click_through(self):
+        local = self.mapFromGlobal(QCursor.pos())
+        hwnd = int(self.winId())
+        style = ctypes.windll.user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+        in_header = 0 <= local.x() <= self.width() and 0 <= local.y() < self._header.height()
+        want = style & ~_WS_EX_TRANSPARENT if in_header else style | _WS_EX_TRANSPARENT
+        if want != style:
+            ctypes.windll.user32.SetWindowLongW(hwnd, _GWL_EXSTYLE, want)
 
-        if in_header:
-            if style & _WS_EX_TRANSPARENT:
-                ctypes.windll.user32.SetWindowLongW(
-                    hwnd, _GWL_EXSTYLE, style & ~_WS_EX_TRANSPARENT
-                )
+    def _on_start_stop(self):
+        if self._running:
+            self.stop_requested.emit()
         else:
-            if not (style & _WS_EX_TRANSPARENT):
-                ctypes.windll.user32.SetWindowLongW(
-                    hwnd, _GWL_EXSTYLE, style | _WS_EX_TRANSPARENT
-                )
+            self.start_requested.emit()
 
-    def _on_mode_changed(self, mode: str):
+    def set_running(self, running: bool):
+        self._running = running
+        self._run_btn.set_icon_name("PAUSE" if running else "PLAY")
+        self._run_btn.setToolTip(t("paused") if running else t("running"))
+        self._update_empty()
+
+    def set_subtitle_checked(self, checked: bool):
+        self._subtitle_on = checked
+        self._sub_btn.set_active(checked)
+
+    def toggle_mode(self):
+        self.set_mode("full" if self._compact else "compact", emit=True)
+
+    def set_mode(self, mode: str, emit: bool = False):
         compact = mode == "compact"
+        if compact == self._compact:
+            return
+        self._compact = compact
         self._monitor.setVisible(not compact)
-        ChatMessage._compact_mode = compact
-        s = ChatMessage._current_style
+        self._header.setFixedHeight(32 if compact else 38)
         for msg in self._messages.values():
-            msg.apply_style(s)
-        self.mode_changed.emit(mode)
+            msg._render_meta()
+        self.update()
+        if emit:
+            self.mode_changed.emit(mode)
+            self._animate_mode(compact)
 
-        # Animate window height
+    def _animate_mode(self, compact):
         if self._mode_anim and self._mode_anim.state() != QPropertyAnimation.State.Stopped:
             self._mode_anim.stop()
-
         if compact:
             self._height_before_compact = self.height()
-            target_h = self.minimumHeight()
+            target_h = max(self.minimumHeight(), 160)
         else:
-            target_h = self._height_before_compact or 500
-
+            target_h = self._height_before_compact or 420
         actual_h = self.frameGeometry().height()
         if abs(actual_h - target_h) < 10:
             self.resize(self.width(), target_h)
-        else:
-            anim = QPropertyAnimation(self, b"size")
-            anim.setDuration(200)
-            anim.setStartValue(QSize(self.width(), actual_h))
-            anim.setEndValue(QSize(self.width(), target_h))
-            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            self._mode_anim = anim
-            anim.start()
+            return
+        anim = QPropertyAnimation(self, b"size")
+        anim.setDuration(180)
+        anim.setStartValue(QSize(self.width(), actual_h))
+        anim.setEndValue(QSize(self.width(), target_h))
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.finished.connect(self._scroll_to_bottom)
+        self._mode_anim = anim
+        anim.start()
 
-    def set_mode(self, mode: str):
-        self._handle.set_mode(mode)
-
-    def set_subtitle_checked(self, checked: bool):
-        self._handle.set_subtitle_checked(checked)
-
-    @pyqtSlot(float, float, object)
-    def _on_update_monitor(self, rms: float, vad_conf: float, mic_rms):
+    @Slot(float, float, object)
+    def _on_update_monitor(self, rms, vad_conf, mic_rms):
         self._monitor.update_audio(rms, vad_conf, mic_rms)
 
-    @pyqtSlot(int, int, int, int, float)
+    @Slot(int, int, int, int, float)
     def _on_update_stats(self, asr_count, tl_count, prompt_tokens, completion_tokens, cost):
-        self._monitor.update_pipeline_stats(
-            asr_count, tl_count, prompt_tokens, completion_tokens, cost
-        )
+        self._monitor.update_pipeline_stats(asr_count, tl_count, prompt_tokens, completion_tokens, cost)
 
-    @pyqtSlot(str)
-    def _on_update_asr_device(self, device: str):
+    @Slot(str)
+    def _on_update_asr_device(self, device):
         self._monitor.update_asr_device(device)
 
-    @pyqtSlot(int, str, str, str, float)
+    @Slot(int, str, str, str, float)
     def _on_add_message(self, msg_id, timestamp, original, source_lang, asr_ms):
-        msg = ChatMessage(msg_id, timestamp, original, source_lang, asr_ms)
+        msg = ChatMessage(msg_id, timestamp, original, source_lang, asr_ms, self)
         self._messages[msg_id] = msg
-        self._msg_layout.addWidget(msg)
+        self._msg_layout.insertWidget(self._msg_layout.count() - 2, msg)
+        while len(self._messages) > self._max_messages:
+            old = self._messages.pop(min(self._messages))
+            self._msg_layout.removeWidget(old)
+            old.deleteLater()
+        self._refresh_fade()
+        self._update_empty()
+        QTimer.singleShot(30, self._scroll_to_bottom)
 
-        if len(self._messages) > self._max_messages:
-            oldest_id = min(self._messages.keys())
-            old_msg = self._messages.pop(oldest_id)
-            self._msg_layout.removeWidget(old_msg)
-            old_msg.deleteLater()
+    def _refresh_fade(self):
+        ids = sorted(self._messages, reverse=True)
+        for rank, mid in enumerate(ids):
+            self._messages[mid].set_fade(_FADE[min(rank, len(_FADE) - 1)])
 
-        QTimer.singleShot(50, self._scroll_to_bottom)
-
-    @pyqtSlot(int, str, float)
+    @Slot(int, str, float)
     def _on_update_translation(self, msg_id, translated, translate_ms):
         msg = self._messages.get(msg_id)
         if msg:
             msg.set_translation(translated, translate_ms)
-            QTimer.singleShot(50, self._scroll_to_bottom)
+            QTimer.singleShot(30, self._scroll_to_bottom)
 
     def _on_update_streaming(self, msg_id, partial_text):
         msg = self._messages.get(msg_id)
         if msg:
             msg.update_streaming(partial_text)
+            QTimer.singleShot(30, self._scroll_to_bottom)
 
-    @pyqtSlot()
+    @Slot()
     def _on_clear(self):
         for msg in self._messages.values():
             self._msg_layout.removeWidget(msg)
             msg.deleteLater()
         self._messages.clear()
+        self._update_empty()
 
     def _scroll_to_bottom(self):
-        if not self._handle.auto_scroll:
+        if not self._options["auto_scroll"]:
             return
         sb = self._scroll.verticalScrollBar()
         sb.setValue(sb.maximum())
 
     def apply_style(self, style: dict):
-        s = {**DEFAULT_STYLE, **style}
-        # Migrate old single font_family to split fields
+        style = style or {}
+        s = {**DEFAULT_STYLE, **migrate_style(style)}
         if "font_family" in s and "original_font_family" not in style:
             s["original_font_family"] = s["font_family"]
             s["translation_font_family"] = s["font_family"]
-        # Container background
-        bg_rgba = _hex_to_rgba(s["bg_color"], s["bg_opacity"])
-        self._container.setStyleSheet(
-            f"background-color: {bg_rgba}; border-radius: {s['border_radius']}px;"
-        )
-        # Header background
-        hdr_rgba = _hex_to_rgba(s["header_color"], s["header_opacity"])
-        self._handle.setStyleSheet(f"background: {hdr_rgba}; border-radius: 4px;")
-        # Window opacity
+        tk = overlay_tokens(s)
+        self._style, self._tk = s, tk
         self.setWindowOpacity(s["window_opacity"] / 100.0)
-        # Update all existing messages
-        ChatMessage._current_style = s
+        fg = tk["fg_rgb"]
+        self._scroll.setStyleSheet(
+            "QScrollArea { border: none; background: transparent; }"
+            "QScrollBar:vertical { width: 6px; background: transparent; margin: 2px; }"
+            f"QScrollBar::handle:vertical {{ background: rgba({fg},60); border-radius: 3px; min-height: 24px; }}"
+            f"QScrollBar::handle:vertical:hover {{ background: rgba({fg},110); }}"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }"
+        )
+        for b in self._buttons:
+            b.apply_tokens(tk)
+        self._chip.apply_tokens(tk)
+        self._monitor.apply_tokens(tk)
         for msg in self._messages.values():
-            msg.apply_style(s)
+            msg.apply_style()
+        self._update_empty()
+        self.update()
+
+    def _sync_chip(self):
+        model = ""
+        if 0 <= self._model_index < len(self._models):
+            m = self._models[self._model_index]
+            model = m.get("name", m.get("model", ""))
+        self._chip.set_state(self._src, self._tgt, model)
 
     def export_messages(self, mode: str, parent=None):
-        """Export captured messages to a .txt file.
-
-        mode: "original" | "translation" | "both"
-        """
         if not self._messages:
             QMessageBox.information(parent or self, "LiveTranslate", t("export_empty"))
             return
-
         from datetime import datetime
         suffix = {"original": "original", "translation": "translation", "both": "all"}.get(mode, "all")
         default_name = f"livetrans_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{suffix}.txt"
-        path, _ = QFileDialog.getSaveFileName(
-            parent or self,
-            t("export_dialog_title"),
-            default_name,
-            t("export_filter"),
-        )
+        path, _ = QFileDialog.getSaveFileName(parent or self, t("export_dialog_title"), default_name, t("export_filter"))
         if not path:
             return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.export_text(mode))
+        except OSError as e:
+            QMessageBox.critical(parent or self, "LiveTranslate", t("export_failed").format(error=str(e)))
 
+    def export_text(self, mode: str) -> str:
         lines = []
-        for msg_id in sorted(self._messages.keys()):
+        for msg_id in sorted(self._messages):
             msg = self._messages[msg_id]
-            ts = msg._timestamp
-            orig = msg._original or ""
-            trans = msg._translated or ""
+            ts, orig, trans = msg._timestamp, msg._original or "", msg._translated or ""
             if mode == "original":
                 lines.append(f"[{ts}] {orig}")
             elif mode == "translation":
@@ -1241,18 +950,8 @@ class SubtitleOverlay(QWidget):
                 if trans:
                     lines.append(f"  -> {trans}")
                 lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
 
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines).rstrip() + "\n")
-        except OSError as e:
-            QMessageBox.critical(
-                parent or self,
-                "LiveTranslate",
-                t("export_failed").format(error=str(e)),
-            )
-
-    # Thread-safe public API
     def add_message(self, msg_id, timestamp, original, source_lang, asr_ms):
         self.add_message_signal.emit(msg_id, timestamp, original, source_lang, asr_ms)
 
@@ -1266,21 +965,23 @@ class SubtitleOverlay(QWidget):
         self.update_monitor_signal.emit(rms, vad_conf, mic_rms)
 
     def update_stats(self, asr_count, tl_count, prompt_tokens, completion_tokens, cost=0.0):
-        self.update_stats_signal.emit(
-            asr_count, tl_count, prompt_tokens, completion_tokens, cost
-        )
+        self.update_stats_signal.emit(asr_count, tl_count, prompt_tokens, completion_tokens, cost)
 
     def update_asr_device(self, device: str):
         self.update_asr_device_signal.emit(device)
 
     def set_target_language(self, lang: str):
-        self._handle.set_target_language(lang)
+        self._tgt = lang
+        self._sync_chip()
 
     def set_source_language(self, lang: str):
-        self._handle.set_source_language(lang)
+        self._src = lang
+        self._sync_chip()
 
     def set_models(self, models: list, active_index: int = 0):
-        self._handle.set_models(models, active_index)
+        self._models = list(models or [])
+        self._model_index = active_index
+        self._sync_chip()
 
     def clear(self):
         self.clear_signal.emit()
