@@ -1,0 +1,2 @@
+pyinstaller>=6.11
+velopack==1.2.161

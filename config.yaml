@@ -63,7 +63,7 @@ translation:
 
 subtitle:
   # Font family
-  font_family: "Microsoft YaHei"
+  font_family: "Microsoft YaHei UI"
   # Font size
   font_size: 28
   # Font color (hex)

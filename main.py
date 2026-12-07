@@ -44,6 +44,7 @@ import torch  # noqa: F401
 from audio_capture import AudioCapture
 from vad_processor import VADProcessor
 from asr_client import ASRClient, ASRWorkerError, ASRWorkerExited, ASRWorkerTimeout
+import local_mt
 from translator import (
     Translator,
     RepetitionError,
@@ -61,12 +62,12 @@ from PySide6.QtGui import (
     QPainter,
     QColor,
     QFont,
-    QFontDatabase,
 )
 from PySide6.QtCore import QTimer, Qt
 
 from subtitle_overlay import SubtitleOverlay
 from subtitle_window import SubtitleWindow
+import web_subtitles
 from log_window import LogWindow
 from control_panel import (
     ControlPanel,
@@ -228,8 +229,12 @@ class LiveTranslateApp:
             config["translation"].get("context_window", 0)
         )
         self._overlay = None
+        self._local_server = local_mt.LocalServer()
+        self._model_gen = 0
+        self._active_local = None
         self._stable_subtitles = False
         self._subwin = None
+        self._obs = web_subtitles.SubtitleServer()
         self._panel = None
         self._capture_thread = None
         self._asr_thread = None
@@ -275,6 +280,57 @@ class LiveTranslateApp:
 
     def set_subtitle_window(self, subwin: SubtitleWindow):
         self._subwin = subwin
+
+    def _publish_obs(self, event: dict):
+        server = getattr(self, "_obs", None)
+        if server is None or not getattr(server, "running", False):
+            return
+        try:
+            server.publish(event)
+        except Exception:
+            log.debug("OBS publish failed", exc_info=True)
+
+    def clear_subtitles(self):
+        if self._subwin:
+            self._subwin.clear()
+        self._publish_obs({"type": "clear"})
+
+    def apply_obs_settings(self, settings):
+        settings = dict(settings or {})
+        enabled = bool(settings.get("obs_enabled"))
+        try:
+            port = int(settings.get("obs_port") or web_subtitles.DEFAULT_PORT)
+        except (TypeError, ValueError):
+            port = web_subtitles.DEFAULT_PORT
+        port = max(1, min(65535, port))
+        host = "0.0.0.0" if settings.get("obs_lan") else "127.0.0.1"
+        server = self._obs
+        if not enabled:
+            server.stop()
+        else:
+            restart = (not server.running) or server.host != host or server.port != port
+            if restart and not server.start(host, port):
+                log.warning(
+                    f"OBS browser source did not start ({server.status}) on {host}:{port}"
+                )
+        server.set_style(settings)
+        self._report_obs_status()
+
+    def _report_obs_status(self):
+        panel = self._panel
+        if panel is None:
+            return
+        server = self._obs
+        panel.set_obs_status(server.status, server.url, server.port)
+
+    def _shutdown_obs(self):
+        server = getattr(self, "_obs", None)
+        if server is None:
+            return
+        try:
+            server.stop()
+        except Exception:
+            log.debug("OBS stop failed", exc_info=True)
 
     def set_panel(self, panel: ControlPanel):
         self._panel = panel
@@ -464,11 +520,42 @@ class LiveTranslateApp:
             self._panel.set_target_language(lang)
 
     def _on_model_changed(self, model_config: dict):
+        self._model_gen += 1
+        local_id = model_config.get("local")
+        self._active_local = local_id
+        if not local_id:
+            self._local_server.stop()
+            self._apply_model(model_config)
+            return
+        gen = self._model_gen
+        if self._overlay:
+            self._overlay.notify(t("local_mt_starting"), model_config.get("name", local_id), True)
+
+        def work():
+            try:
+                self._local_server.start(local_id)
+                cfg = dict(model_config, api_base=self._local_server.base_url)
+            except Exception as e:
+                log.error(f"Local model failed to start: {e}")
+                if self._overlay:
+                    self._overlay.notify(t("local_mt_failed"), str(e)[-300:], False)
+                return
+            if gen != self._model_gen:
+                if not self._active_local:
+                    self._local_server.stop()
+                return
+            self._apply_model(cfg)
+            if self._overlay:
+                self._overlay.notify(t("local_mt_ready"), model_config.get("name", local_id), True)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_model(self, model_config: dict):
         log.info(
             f"Switching translator: {model_config['name']} ({model_config['model']})"
         )
-        prompt = None
-        if self._panel:
+        prompt = model_config.get("system_prompt")
+        if not prompt and self._panel:
             prompt = self._panel.get_settings().get("system_prompt")
         if not prompt:
             prompt = self._config["translation"].get("system_prompt")
@@ -1126,6 +1213,13 @@ class LiveTranslateApp:
                     self._subwin.update_translation(
                         msg_id, self._target_language, partial
                     )
+                if partial:
+                    self._publish_obs({
+                        "type": "upsert",
+                        "id": msg_id,
+                        "translation": partial,
+                        "partial": True,
+                    })
             tl_ms = (time.perf_counter() - tl_start) * 1000
             self._translate_count += 1
             pt, ct = self._translator.last_usage
@@ -1155,6 +1249,15 @@ class LiveTranslateApp:
                     self._translate_extra_langs(msg_id, text, source_lang, extra_langs)
                 if stable:
                     self._subwin.upsert_original(msg_id, text)
+            if translated:
+                self._publish_obs({
+                    "type": "upsert",
+                    "id": msg_id,
+                    "translation": translated,
+                    "partial": False,
+                })
+            if stable:
+                self._publish_obs({"type": "upsert", "id": msg_id, "original": text})
         except RepetitionError:
             log.warning("Repetition loop detected, model may not support structured output well")
             self._show_translate_error(msg_id, f"[{t('error_repetition')}]", text)
@@ -1188,6 +1291,14 @@ class LiveTranslateApp:
             self._subwin.update_translation(msg_id, self._target_language, text)
             if self._stable_subtitles and original:
                 self._subwin.upsert_original(msg_id, original)
+        self._publish_obs({
+            "type": "upsert",
+            "id": msg_id,
+            "translation": text,
+            "partial": False,
+        })
+        if self._stable_subtitles and original:
+            self._publish_obs({"type": "upsert", "id": msg_id, "original": original})
 
     def _translate_extra_langs(self, msg_id, text, source_lang, extra_langs):
         """Translate into additional languages for subtitle window (parallel)."""
@@ -1207,6 +1318,13 @@ class LiveTranslateApp:
                 log.info(f"Extra translate [{lang}]: {result}")
                 if result and self._subwin and self._subwin.isVisible():
                     self._subwin.update_translation(msg_id, lang, result)
+                if result:
+                    self._publish_obs({
+                        "type": "upsert",
+                        "id": msg_id,
+                        "translation": result,
+                        "lang": lang,
+                    })
             except Exception as e:
                 import openai
                 if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError,
@@ -1251,6 +1369,7 @@ class LiveTranslateApp:
         log.info("Pipeline started (capture + ASR threads)")
 
     def stop(self):
+        self._shutdown_obs()
         self._running = False
         self._audio.stop()
         if self._capture_thread:
@@ -1367,6 +1486,8 @@ class LiveTranslateApp:
             self._stable_subtitles and source_lang != self._target_language
         ):
             self._subwin.upsert_original(msg_id, original_text)
+        if not (self._stable_subtitles and source_lang != self._target_language):
+            self._publish_obs({"type": "upsert", "id": msg_id, "original": original_text})
 
         target_lang = self._target_language
 
@@ -1609,6 +1730,8 @@ class LiveTranslateApp:
             self._stable_subtitles and source_lang != self._target_language
         ):
             self._subwin.upsert_original(msg_id, original_text)
+        if not (self._stable_subtitles and source_lang != self._target_language):
+            self._publish_obs({"type": "upsert", "id": msg_id, "original": original_text})
 
         target_lang = self._target_language
         extra_langs = set()
@@ -1834,11 +1957,12 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     # Pin a guaranteed TrueType UI font to avoid DirectWrite failures on the
     # legacy "MS Sans Serif" bitmap font Windows may resolve as the default
-    if "Segoe UI" in QFontDatabase.families():
-        app.setFont(QFont("Segoe UI", 9))
+    import fonts
+    import theme
+    fonts.register_installed()
+    theme.apply_app_font((saved or {}).get("ui_font", ""))
     _app_icon = create_app_icon()
     app.setWindowIcon(_app_icon)
-    import theme
     theme.apply_app_theme(saved or {})
 
     # First launch → setup wizard (hub + download) → configure translation API
@@ -1974,8 +2098,11 @@ def main():
         active_model = panel.get_active_model()
         if active_model:
             live_trans._on_model_changed(active_model)
+        live_trans.apply_obs_settings(panel.get_settings().get("subtitle_mode") or {})
 
     QTimer.singleShot(100, _deferred_init)
+
+    overlay.cleared.connect(live_trans.clear_subtitles)
 
     tray = QSystemTrayIcon()
     tray.setToolTip(t("tray_tooltip"))
@@ -2129,6 +2256,7 @@ def main():
         subwin_ct_action.blockSignals(True)
         subwin_ct_action.setChecked(bool(s.get("click_through", False)))
         subwin_ct_action.blockSignals(False)
+        live_trans.apply_obs_settings(s)
 
     panel.subtitle_settings_changed.connect(_on_panel_subtitle_changed)
 
@@ -2353,6 +2481,23 @@ def main():
     overlay.hide_requested.connect(on_toggle_overlay)
     overlay.quit_requested.connect(on_quit)
 
+    def _on_anki_requested(word, sentence, translation, ts):
+        import anki
+
+        settings = panel.get_settings()
+
+        def _work():
+            try:
+                anki.add_card(settings, word, sentence, translation, ts)
+                overlay.notify(t("anki_added"), word or sentence[:40], True)
+            except anki.AnkiError as e:
+                log.warning(f"Anki: {e}")
+                overlay.notify(t("anki_failed"), str(e), False)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    overlay.anki_requested.connect(_on_anki_requested)
+
     tray.setContextMenu(menu)
     tray.show()
 
@@ -2377,7 +2522,9 @@ def main():
 
 
 if __name__ == "__main__":
-    import multiprocessing as _multiprocessing
+    import updater
 
-    _multiprocessing.freeze_support()
+    updater.bootstrap()
+    if updater.handle_cli():
+        raise SystemExit(0)
     main()

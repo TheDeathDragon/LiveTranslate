@@ -691,16 +691,53 @@ def ensure_qwen_weights(model_dir, hub: str = "ms") -> None:
         return
     log.info("Downloading Qwen3-0.6B weights (one-time)...")
     if hub == "hf":
-        from huggingface_hub import snapshot_download
+        hf_snapshot("Qwen/Qwen3-0.6B", local_dir=str(qwen_dir), ignore_patterns=["*.gguf"])
     else:
         from modelscope import snapshot_download
 
-    snapshot_download(
-        "Qwen/Qwen3-0.6B",
-        local_dir=str(qwen_dir),
-        ignore_patterns=["*.gguf"],
-    )
+        snapshot_download("Qwen/Qwen3-0.6B", local_dir=str(qwen_dir), ignore_patterns=["*.gguf"])
     log.info("Qwen3-0.6B weights downloaded")
+
+
+HF_ENDPOINTS = ("https://huggingface.co", "https://hf-mirror.com")
+
+
+def _probe_endpoint(endpoint: str, timeout: float) -> bool:
+    import httpx
+
+    try:
+        r = httpx.head(f"{endpoint}/api/models/Systran/faster-whisper-tiny", timeout=timeout)
+        return 200 <= r.status_code < 300
+    except httpx.HTTPError:
+        return False
+
+
+def pick_hf_endpoint(timeout: float = 3.0, probe=None) -> str:
+    """HF_ENDPOINT override, else the first reachable of huggingface.co / hf-mirror.com."""
+    override = os.environ.get("HF_ENDPOINT")
+    if override:
+        return override.rstrip("/")
+    probe = probe or _probe_endpoint
+    for ep in HF_ENDPOINTS:
+        if probe(ep, timeout):
+            return ep
+    return HF_ENDPOINTS[-1]
+
+
+def hf_snapshot(repo_id: str, probe=None, download=None, **kwargs):
+    """snapshot_download with an explicit endpoint; retries once on the mirror."""
+    if download is None:
+        from huggingface_hub import snapshot_download as download
+    endpoint = pick_hf_endpoint(probe=probe)
+    log.info(f"HuggingFace endpoint: {endpoint}")
+    try:
+        return download(repo_id=repo_id, endpoint=endpoint, **kwargs)
+    except Exception as exc:
+        mirror = HF_ENDPOINTS[-1]
+        if endpoint == mirror or os.environ.get("HF_ENDPOINT"):
+            raise
+        log.warning(f"{endpoint} failed ({exc}); retrying via {mirror}")
+        return download(repo_id=repo_id, endpoint=mirror, **kwargs)
 
 
 def download_asr(engine, model_size="medium", hub="ms", proxy="system"):
@@ -722,30 +759,24 @@ def download_asr(engine, model_size="medium", hub="ms", proxy="system"):
                 log.info(f"Downloading {model_id} from ModelScope...")
                 snapshot_download(model_id=model_id, cache_dir=ms_cache)
             else:
-                from huggingface_hub import snapshot_download
-
                 model_id = funasr_model_id(model_key, "hf")
                 log.info(f"Downloading {model_id} from HuggingFace...")
-                snapshot_download(repo_id=model_id, cache_dir=hf_cache)
+                hf_snapshot(model_id, cache_dir=hf_cache)
             funasr_dir = get_local_model_path("funasr", hub=hub, funasr_model=model_key)
             neutralize_funasr_requirements(funasr_dir)
             if funasr_dir and funasr_profile(model_key)["family"] == "funasr-nano":
                 ensure_qwen_weights(funasr_dir, hub=hub)
         elif engine == "anime-whisper":
             # HF-only, ignore hub setting
-            from huggingface_hub import snapshot_download
-
             model_id = ASR_MODEL_IDS[engine]
             log.info(f"Downloading {model_id} from HuggingFace...")
-            snapshot_download(repo_id=model_id, cache_dir=hf_cache)
+            hf_snapshot(model_id, cache_dir=hf_cache)
         elif engine == "whisper":
             if model_size not in _WHISPER_SIZES:
                 raise ValueError(f"Invalid local faster-whisper model: {model_size}")
-            from huggingface_hub import snapshot_download
-
             model_id = f"Systran/faster-whisper-{model_size}"
             log.info(f"Downloading {model_id} from HuggingFace...")
-            snapshot_download(repo_id=model_id, cache_dir=hf_cache)
+            hf_snapshot(model_id, cache_dir=hf_cache)
     log.info(f"ASR model downloaded: {engine}")
 
 
@@ -791,39 +822,113 @@ def format_size(size_bytes: int) -> str:
         return f"{size_bytes / (1024**3):.2f} GB"
 
 
-def get_cache_entries():
-    """Scan ./models/ for cached models."""
-    entries = []
+def _storage_root(path: Path) -> Path:
+    if path.parent.name == "snapshots":
+        return path.parent.parent
+    return path
+
+
+def _in_use_key(settings: dict) -> tuple:
+    engine, funasr_model = normalize_asr_engine_selection(
+        settings.get("asr_engine", "funasr"), settings.get("funasr_model")
+    )
+    if engine == "funasr":
+        return ("funasr", normalize_funasr_model_key(funasr_model))
+    if engine == "whisper":
+        size = settings.get("whisper_model_size", "medium")
+        local = resolve_custom_whisper_model(size)
+        return ("whisper-local", local) if local else ("whisper", size)
+    return (engine, None)
+
+
+def scan_storage(settings: dict | None = None) -> list[dict]:
+    """Cached models under MODELS_DIR with in-use and duplicate flags.
+
+    Each entry: name, path (deletable root), kind, key, hub, in_use, duplicate.
+    A model cached from both hubs keeps the copy matching the current hub;
+    the other copy is flagged duplicate.
+    """
+    settings = settings or {}
+    hub = settings.get("hub", "ms")
+    current = _in_use_key(settings)
     hf_base = MODELS_DIR / "huggingface" / "hub"
     torch_base = MODELS_DIR / "torch" / "hub"
+    entries = []
 
     for entry in _CACHE_MODELS:
-        if len(entry) == 3:
-            name, engine, model_key = entry
-        else:
-            name, engine = entry
-            model_key = None
+        name, engine = entry[0], entry[1]
+        model_key = entry[2] if len(entry) == 3 else None
+        key = (engine, model_key)
+        copies = {}
         ms_org, ms_model = asr_model_id(engine, "ms", model_key).split("/")
-        hf_org, hf_model = asr_model_id(engine, "hf", model_key).split("/")
         ms_path = _ms_model_path(ms_org, ms_model)
-        hf_path = hf_base / f"models--{hf_org}--{hf_model}"
         if ms_path.exists():
-            entries.append((f"{name} (ModelScope)", ms_path))
+            copies["ms"] = _storage_root(ms_path)
+        hf_org, hf_model = asr_model_id(engine, "hf", model_key).split("/")
+        hf_path = hf_base / f"models--{hf_org}--{hf_model}"
         if hf_path.exists():
-            entries.append((f"{name} (HuggingFace)", hf_path))
+            copies["hf"] = hf_path
+        keep = hub if hub in copies else next(iter(copies), None)
+        for h, path in copies.items():
+            entries.append({
+                "name": name, "path": path, "kind": "asr", "key": key, "hub": h,
+                "in_use": key == current and h == keep,
+                "duplicate": len(copies) > 1 and h != keep,
+            })
 
     for size in _WHISPER_SIZES:
         hf_path = hf_base / f"models--Systran--faster-whisper-{size}"
         if hf_path.exists() and is_asr_cached("whisper", size, "hf"):
-            entries.append((f"Whisper {size}", hf_path))
+            entries.append({
+                "name": f"Whisper {size}", "path": hf_path, "kind": "asr", "key": ("whisper", size),
+                "hub": "hf", "in_use": current == ("whisper", size), "duplicate": False,
+            })
 
     for item in list_local_faster_whisper_models():
-        entries.append((f"Whisper Local: {item['name']}", Path(item["path"])))
+        entries.append({
+            "name": f"Whisper: {item['name']}", "path": Path(item["path"]), "kind": "asr",
+            "key": ("whisper-local", item["path"]), "hub": "local",
+            "in_use": current == ("whisper-local", item["path"]), "duplicate": False,
+        })
 
     if torch_base.exists():
         for d in sorted(torch_base.glob("snakers4_silero-vad*")):
             if d.is_dir():
-                entries.append(("Silero VAD", d))
+                entries.append({
+                    "name": "Silero VAD", "path": d, "kind": "vad", "key": ("silero", None),
+                    "hub": "torch", "in_use": True, "duplicate": False,
+                })
                 break
 
+    models = settings.get("models") or []
+    active = settings.get("active_model", 0)
+    local_active = models[active].get("local") if 0 <= active < len(models) else None
+    llm = MODELS_DIR / "llm"
+    for d in sorted((llm / "gguf").glob("*")) if (llm / "gguf").is_dir() else []:
+        if d.is_dir() and any(d.glob("*.gguf")):
+            entries.append({
+                "name": f"LLM: {d.name}", "path": d, "kind": "llm", "key": ("llm", d.name),
+                "hub": "local", "in_use": d.name == local_active, "duplicate": False,
+            })
+    if (llm / "bin").is_dir() and any((llm / "bin").iterdir()):
+        entries.append({
+            "name": "llama.cpp", "path": llm / "bin", "kind": "llm", "key": ("llm", "server"),
+            "hub": "local", "in_use": bool(local_active), "duplicate": False,
+        })
+
     return entries
+
+
+def delete_storage_entry(entry: dict) -> None:
+    import shutil
+
+    path = Path(entry["path"]).resolve()
+    root = MODELS_DIR.resolve()
+    if root not in path.parents:
+        raise ValueError(f"refusing to delete outside models dir: {path}")
+    shutil.rmtree(path)
+    log.info(f"Deleted model cache: {path}")
+
+
+def get_cache_entries():
+    return [(e["name"], e["path"]) for e in scan_storage()]

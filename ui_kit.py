@@ -8,6 +8,7 @@ from qfluentwidgets import (
     SimpleCardWidget,
     SmoothScrollArea,
     StrongBodyLabel,
+    SwitchButton,
     TitleLabel,
     isDarkTheme,
 )
@@ -79,6 +80,14 @@ class Row(SimpleCardWidget):
     def set_desc(self, text: str):
         self.desc.setText(text or "")
         self.desc.setVisible(bool(text))
+
+
+def switch(checked=False):
+    s = SwitchButton()
+    s.setOnText("")
+    s.setOffText("")
+    s.setChecked(bool(checked))
+    return s
 
 
 def combo(items, current=None, min_width=200):

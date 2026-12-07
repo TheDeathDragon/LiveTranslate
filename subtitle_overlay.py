@@ -3,7 +3,7 @@ import os
 
 import psutil
 from i18n import t, LANGUAGES
-from theme import migrate_style, overlay_tokens
+from theme import crisp, migrate_style, overlay_tokens
 from PySide6.QtCore import QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath
 from PySide6.QtWidgets import (
@@ -31,8 +31,8 @@ DEFAULT_STYLE = {
     "header_color": "#1a1a2e",
     "header_opacity": 230,
     "border_radius": 8,
-    "original_font_family": "Microsoft YaHei",
-    "translation_font_family": "Microsoft YaHei",
+    "original_font_family": "Microsoft YaHei UI",
+    "translation_font_family": "Microsoft YaHei UI",
     "original_font_size": 11,
     "translation_font_size": 14,
     "original_color": "#cccccc",
@@ -149,7 +149,7 @@ class _Chip(QLabel):
         super().__init__(parent)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setTextFormat(Qt.TextFormat.RichText)
-        self.setFont(QFont(_UI_FONT, 9))
+        self.setFont(crisp(QFont(_UI_FONT, 9)))
         self.setFixedHeight(24)
         self._tk = None
         self._src = "auto"
@@ -241,11 +241,11 @@ class MonitorBar(QWidget):
         h.addWidget(self._level)
         h.addWidget(self._mic)
         self._device = QLabel()
-        self._device.setFont(QFont(_UI_FONT, 8))
+        self._device.setFont(crisp(QFont(_UI_FONT, 8)))
         h.addWidget(self._device)
         h.addStretch(1)
         self._stats = QLabel()
-        self._stats.setFont(QFont(_UI_FONT, 8))
+        self._stats.setFont(crisp(QFont(_UI_FONT, 8)))
         self._stats.setTextFormat(Qt.TextFormat.RichText)
         h.addWidget(self._stats)
 
@@ -362,16 +362,18 @@ class ChatMessage(QWidget):
         self._main = QLabel()
         self._main.setWordWrap(True)
         self._main.setTextFormat(Qt.TextFormat.RichText)
-        self._main.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         v.addWidget(self._main)
         row = QHBoxLayout()
         row.setSpacing(10)
         self._sub = QLabel()
         self._sub.setWordWrap(True)
         self._sub.setTextFormat(Qt.TextFormat.RichText)
+        for lbl in (self._main, self._sub):
+            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            lbl.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         row.addWidget(self._sub, 1)
         self._meta = QLabel()
-        self._meta.setFont(QFont(_UI_FONT, 8))
+        self._meta.setFont(crisp(QFont(_UI_FONT, 8)))
         self._meta.setVisible(False)
         row.addWidget(self._meta, 0, Qt.AlignmentFlag.AlignTop)
         v.addLayout(row)
@@ -392,8 +394,8 @@ class ChatMessage(QWidget):
 
     def apply_style(self):
         s = self._style
-        self._main.setFont(QFont(s["translation_font_family"], s["translation_font_size"]))
-        self._sub.setFont(QFont(s["original_font_family"], s["original_font_size"]))
+        self._main.setFont(crisp(QFont(s["translation_font_family"], s["translation_font_size"])))
+        self._sub.setFont(crisp(QFont(s["original_font_family"], s["original_font_size"])))
         self._render()
 
     def _color(self, key):
@@ -459,6 +461,15 @@ class ChatMessage(QWidget):
         self._state = "done" if translated else "same"
         self._render()
 
+    def selected_word(self) -> str:
+        label = self._main if self._state == "same" else self._sub
+        return label.selectedText().strip()
+
+    def _send_to_anki(self):
+        self._overlay.anki_requested.emit(
+            self.selected_word(), self._original, self._translated, self._timestamp
+        )
+
     def contextMenuEvent(self, event):
         menu = _menu(self)
         clip = QApplication.clipboard()
@@ -466,6 +477,7 @@ class ChatMessage(QWidget):
         _action(menu, t("copy_original"), lambda: clip.setText(self._original))
         _action(menu, t("copy_all"), lambda: clip.setText(f"{self._original}\n{self._translated}"))
         menu.addSeparator()
+        _action(menu, t("anki_add"), self._send_to_anki, "ADD")
         self._overlay._add_export_menu(menu)
         _action(menu, t("clear_list"), self._overlay._on_clear, "BROOM")
         menu.exec(event.globalPos())
@@ -518,6 +530,9 @@ class SubtitleOverlay(QWidget):
     mode_changed = Signal(str)
     position_changed = Signal()
     option_toggled = Signal(str, bool)
+    cleared = Signal()
+    anki_requested = Signal(str, str, str, str)
+    notice_signal = Signal(str, str, bool)
 
     def __init__(self, config=None):
         super().__init__()
@@ -550,6 +565,7 @@ class SubtitleOverlay(QWidget):
         self.update_monitor_signal.connect(self._on_update_monitor)
         self.update_stats_signal.connect(self._on_update_stats)
         self.update_asr_device_signal.connect(self._on_update_asr_device)
+        self.notice_signal.connect(self._on_notice)
 
     def _setup_ui(self):
         self.setWindowFlags(
@@ -606,7 +622,7 @@ class SubtitleOverlay(QWidget):
         self._msg_layout.addStretch()
         self._empty = QLabel()
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty.setFont(QFont(_UI_FONT, 9))
+        self._empty.setFont(crisp(QFont(_UI_FONT, 9)))
         self._msg_layout.addWidget(self._empty)
         self._msg_layout.addStretch()
         self._scroll.setWidget(self._msg_container)
@@ -878,6 +894,7 @@ class SubtitleOverlay(QWidget):
             msg.deleteLater()
         self._messages.clear()
         self._update_empty()
+        self.cleared.emit()
 
     def _scroll_to_bottom(self):
         if not self._options["auto_scroll"]:
@@ -982,6 +999,15 @@ class SubtitleOverlay(QWidget):
         self._models = list(models or [])
         self._model_index = active_index
         self._sync_chip()
+
+    def notify(self, title: str, content: str = "", ok: bool = True):
+        self.notice_signal.emit(title, content, ok)
+
+    @Slot(str, str, bool)
+    def _on_notice(self, title, content, ok):
+        from qfluentwidgets import InfoBar, InfoBarPosition
+        fn = InfoBar.success if ok else InfoBar.error
+        fn(title, content, duration=2500 if ok else 5000, position=InfoBarPosition.TOP, parent=self)
 
     def clear(self):
         self.clear_signal.emit()

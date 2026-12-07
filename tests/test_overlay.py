@@ -103,3 +103,24 @@ def test_apply_style_schemes(ov):
             ov.apply_style({"scheme": scheme, "overlay_mode": mode, "bg_color": "#ffffff"})
     ov.apply_style({"preset": "light"})
     assert ov._tk["is_dark"] is False
+
+
+def test_anki_request_uses_selection(ov):
+    got = []
+    ov.anki_requested.connect(lambda *a: got.append(a))
+    ov._on_add_message(1, "12:34", "昨日を振り返る", "ja", 1.0)
+    ov._on_update_translation(1, "回顾昨天", 1.0)
+    msg = ov._messages[1]
+    msg._send_to_anki()
+    msg._sub.setSelection(3, 4)
+    msg._send_to_anki()
+    assert got[0] == ("", "昨日を振り返る", "回顾昨天", "12:34")
+    assert got[1][0] == "振り返る"
+
+
+def test_clear_emits_cleared(ov, qapp):
+    hits = []
+    ov.cleared.connect(lambda: hits.append(1))
+    ov.clear_signal.emit()
+    qapp.processEvents()
+    assert hits == [1]

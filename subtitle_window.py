@@ -59,11 +59,15 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
     "auto_hide_animation": "fade",
     "auto_hide_duration": 300,
     "click_through": False,
+    "obs_enabled": False,
+    "obs_port": 7355,
+    "obs_lan": False,
+    "obs_css": "",
     "lines": [
         {
             "type": "original",
             "enabled": True,
-            "font_family": "Microsoft YaHei",
+            "font_family": "Microsoft YaHei UI",
             "font_size": 24,
             "color": "#FFFFFF",
             "opacity": 255,
@@ -80,7 +84,7 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
             "type": "translation",
             "lang": "zh",
             "enabled": True,
-            "font_family": "Microsoft YaHei",
+            "font_family": "Microsoft YaHei UI",
             "font_size": 28,
             "color": "#FFD700",
             "opacity": 255,
@@ -126,7 +130,7 @@ class _SubtitleTextWidget(QWidget):
         super().__init__(parent)
         self._text = ""
         self._wrapped_lines = []
-        self._font = QFont("Microsoft YaHei", 24)
+        self._font = QFont("Microsoft YaHei UI", 24)
         self._color = QColor(255, 255, 255)
         self._outline_enabled = True
         self._outline_color = QColor(0, 0, 0)
@@ -177,7 +181,7 @@ class _SubtitleTextWidget(QWidget):
     slide_offset_y = Property(float, _get_slide_offset_y, _set_slide_offset_y)
 
     def set_config(self, cfg: dict):
-        self._font = QFont(cfg.get("font_family", "Microsoft YaHei"), cfg.get("font_size", 24))
+        self._font = QFont(cfg.get("font_family", "Microsoft YaHei UI"), cfg.get("font_size", 24))
         c = QColor(cfg.get("color", "#FFFFFF"))
         c.setAlpha(cfg.get("opacity", 255))
         self._color = c

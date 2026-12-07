@@ -5,34 +5,43 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
-    QComboBox,
     QDialog,
-    QDialogButtonBox,
     QDoubleSpinBox,
-    QFormLayout,
     QFrame,
-    QMessageBox,
-    QScrollArea,
-    QSpinBox,
-    QGroupBox,
     QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QTextEdit,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from model_manager import download_asr, download_silero
 from i18n import t, get_lang
+from log_window import LogView
+from ui_kit import Row, combo, switch
+from qfluentwidgets import (
+    CaptionLabel,
+    CheckBox,
+    DoubleSpinBox,
+    FluentIcon as FIF,
+    IndeterminateProgressBar,
+    LineEdit,
+    PasswordLineEdit,
+    PlainTextEdit,
+    PrimaryPushButton,
+    PushButton,
+    SpinBox,
+    StrongBodyLabel,
+    TransparentToolButton,
+)
 
 log = logging.getLogger("LiveTranslate.Dialogs")
+
+_ERROR_LIGHT = QColor(176, 32, 32)
+_ERROR_DARK = QColor(255, 128, 118)
 
 
 def available_screen_height(widget: QWidget) -> int:
@@ -71,13 +80,12 @@ def make_scroll_area(content: QWidget) -> QScrollArea:
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     return area
 
-SETTINGS_FILE = None  # set by control_panel on import
-_save_settings = None  # set by control_panel on import
+
+SETTINGS_FILE = None
+_save_settings = None
 
 
 class _LogCapture(logging.Handler):
-    """Captures log output and emits via callback."""
-
     def __init__(self, callback):
         super().__init__()
         self._callback = callback
@@ -94,8 +102,6 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 class _StderrCapture:
-    """Captures stderr (tqdm) and forwards cleaned lines via callback."""
-
     def __init__(self, callback, original):
         self._cb = callback
         self._orig = original
@@ -119,156 +125,305 @@ class _StderrCapture:
         return False
 
 
-class _ModelLoadDialog(QDialog):
-    """Modal dialog shown during model download/loading with live log."""
+def _section(text: str, first: bool = False) -> QWidget:
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(2, 0 if first else 14, 0, 2)
+    lay.setSpacing(0)
+    lay.addWidget(StrongBodyLabel(text))
+    return box
 
+
+def _line(placeholder: str = "") -> LineEdit:
+    edit = LineEdit()
+    edit.setMinimumWidth(240)
+    edit.setMaximumWidth(320)
+    edit.setClearButtonEnabled(True)
+    if placeholder:
+        edit.setPlaceholderText(placeholder)
+    return edit
+
+
+def _price_box() -> DoubleSpinBox:
+    box = DoubleSpinBox()
+    box.setRange(0, 999)
+    box.setDecimals(2)
+    box.setSuffix(t("price_suffix"))
+    box.setSpecialValueText("—")
+    box.setMinimumWidth(140)
+    return box
+
+
+class _Fold(QWidget):
+    toggled = Signal(bool)
+
+    def __init__(self, title: str):
+        super().__init__()
+        self._open = False
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 10, 0, 0)
+        root.setSpacing(4)
+        head = QHBoxLayout()
+        head.setSpacing(2)
+        self._chevron = TransparentToolButton(FIF.CHEVRON_RIGHT_MED)
+        self._chevron.setFixedSize(28, 28)
+        self._chevron.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._chevron.clicked.connect(self.toggle)
+        self._title = StrongBodyLabel(title)
+        self._title.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._title.installEventFilter(self)
+        head.addWidget(self._chevron)
+        head.addWidget(self._title)
+        head.addStretch(1)
+        root.addLayout(head)
+        self.body = QWidget()
+        self.body_lay = QVBoxLayout(self.body)
+        self.body_lay.setContentsMargins(0, 0, 0, 0)
+        self.body_lay.setSpacing(4)
+        self.body.hide()
+        root.addWidget(self.body)
+
+    def eventFilter(self, obj, event):
+        if obj is self._title and event.type() == QEvent.Type.MouseButtonRelease:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self.toggle()
+            return True
+        return super().eventFilter(obj, event)
+
+    def toggle(self):
+        self.set_open(not self._open)
+
+    def set_open(self, open_):
+        open_ = bool(open_)
+        if self._open == open_:
+            return
+        self._open = open_
+        self.body.setVisible(open_)
+        self.body.setMinimumHeight(self.body_lay.sizeHint().height() if open_ else 0)
+        self._chevron.setIcon(FIF.CHEVRON_DOWN_MED if open_ else FIF.CHEVRON_RIGHT_MED)
+        self.toggled.emit(open_)
+
+
+class _LiveLogDialog(QDialog):
     _log_signal = Signal(str)
 
-    def __init__(self, message, parent=None):
+    def __init__(self, title: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("LiveTranslate")
-        self.setMinimumWidth(500)
-        self.setMinimumHeight(300)
-        self.setModal(True)
-        self.setWindowFlags(
-            Qt.WindowType.Dialog
-            | Qt.WindowType.WindowTitleHint
-            | Qt.WindowType.CustomizeWindowHint
-            | Qt.WindowType.MSWindowsFixedSizeDialogHint
-        )
-
-        layout = QVBoxLayout(self)
-        self._label = QLabel(message)
-        self._label.setWordWrap(True)
-        layout.addWidget(self._label)
-
-        self._log_view = QTextEdit()
-        self._log_view.setReadOnly(True)
-        self._log_view.setFont(QFont("Consolas", 8))
-        self._log_view.setStyleSheet(
-            "background: #1e1e2e; color: #cdd6f4; border: 1px solid #444;"
-        )
-        layout.addWidget(self._log_view)
-
+        self.setWindowTitle(title)
+        self.setMinimumWidth(640)
+        self._closing = False
+        self._capturing = False
+        self._orig_stderr = None
+        self._error = None
+        self._log_tall = False
         self._log_signal.connect(self._append_log)
         self._log_handler = _LogCapture(self._log_signal.emit)
         self._log_handler.setLevel(logging.INFO)
-        logging.getLogger().addHandler(self._log_handler)
+
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(20, 16, 20, 16)
+        self._root.setSpacing(10)
+
+    def _build_progress(self, status_text: str) -> QWidget:
+        self._status = StrongBodyLabel(status_text)
+        self._status.setWordWrap(True)
+        self._bar = IndeterminateProgressBar(self, start=False)
+        self._log_toggle = PushButton(t("btn_log"))
+        self._log_toggle.clicked.connect(self._toggle_log)
+        self._log_compact = 188
+        self._log_expanded = 320
+        self._log_view = LogView()
+        self._log_view.setFixedHeight(self._log_compact)
+        self._progress = QWidget()
+        lay = QVBoxLayout(self._progress)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addWidget(self._status)
+        lay.addWidget(self._bar)
+        row = QHBoxLayout()
+        row.addWidget(self._log_toggle)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addWidget(self._log_view)
+        self._progress.hide()
+        return self._progress
+
+    def _toggle_log(self):
+        target = self._log_compact if self._log_tall else self._log_expanded
+        delta = target - self._log_view.height()
+        self._log_tall = not self._log_tall
+        self._log_view.setFixedHeight(target)
+        self.resize(self.width(), max(self.minimumHeight(), self.height() + delta))
 
     def _append_log(self, text):
-        self._log_view.append(text)
-        self._log_view.verticalScrollBar().setValue(
-            self._log_view.verticalScrollBar().maximum()
-        )
+        self._log_view.append(text, logging.INFO)
+
+    def _begin_capture(self, stderr=False):
+        if self._capturing:
+            return
+        self._status.setTextColor()
+        self._bar.setVisible(True)
+        self._bar.setError(False)
+        logging.getLogger().addHandler(self._log_handler)
+        if stderr:
+            self._orig_stderr = sys.stderr
+            sys.stderr = _StderrCapture(self._log_signal.emit, self._orig_stderr)
+        self._capturing = True
+
+    def _end_capture(self):
+        if not self._capturing:
+            return
+        self._capturing = False
+        logging.getLogger().removeHandler(self._log_handler)
+        if self._orig_stderr is not None:
+            sys.stderr = self._orig_stderr
+            self._orig_stderr = None
+        self._bar.stop()
+
+    def _mark_failed(self, message: str):
+        self._end_capture()
+        self._status.setText(message)
+        self._status.setTextColor(_ERROR_LIGHT, _ERROR_DARK)
+        self._bar.setVisible(False)
+        self._log_view.append(message, logging.ERROR)
+
+    def _mark_ok(self, message: str):
+        self._end_capture()
+        self._status.setText(message)
+        self._status.setTextColor()
+        self._bar.setVisible(False)
+        self._log_view.append(message, logging.INFO)
+
+    def _stop_timers(self):
+        for name in ("_poll_timer", "_auto_timer", "_kick", "_finish_timer"):
+            timer = getattr(self, name, None)
+            if timer is not None:
+                timer.stop()
+
+    def _schedule_accept(self):
+        self._finish_timer = QTimer(self)
+        self._finish_timer.setSingleShot(True)
+        self._finish_timer.timeout.connect(self.accept)
+        self._finish_timer.start(500)
+
+    def _watch_thread(self):
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(200)
+        self._poll_timer.timeout.connect(self._check_done)
+        self._poll_timer.start()
+
+    def _add_buttons(self, *buttons):
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch(1)
+        for button in buttons:
+            row.addWidget(button)
+        self._root.addLayout(row)
 
     def done(self, result):
-        logging.getLogger().removeHandler(self._log_handler)
+        if self._closing:
+            return
+        self._closing = True
+        self._stop_timers()
+        self._end_capture()
         super().done(result)
 
 
-class SetupWizardDialog(QDialog):
-    """First-launch wizard: choose hub, download models."""
+class _ModelLoadDialog(_LiveLogDialog):
+    def __init__(self, message, parent=None):
+        super().__init__("LiveTranslate", parent)
+        pane = self._build_progress(" ".join(str(message).split()))
+        pane.show()
+        self._root.addWidget(pane)
+        self._begin_capture(stderr=False)
+        self.resize(680, self.sizeHint().height())
 
-    _log_signal = Signal(str)
+    def reject(self):
+        pass
 
+
+class SetupWizardDialog(_LiveLogDialog):
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(t("window_setup"))
+        super().__init__(t("window_setup"), parent)
         self.setMinimumWidth(520)
-        self.setMinimumHeight(400)
-        self.setWindowFlags(
-            Qt.WindowType.Dialog
-            | Qt.WindowType.WindowTitleHint
-            | Qt.WindowType.CustomizeWindowHint
-            | Qt.WindowType.MSWindowsFixedSizeDialogHint
-        )
+        self.setMinimumHeight(220)
 
-        layout = QVBoxLayout(self)
-
-        hub_group = QGroupBox(t("group_download_source"))
-        hub_layout = QVBoxLayout(hub_group)
-        self._hub_combo = QComboBox()
-        self._hub_combo.addItems(
+        default_hub = "ms" if get_lang() == "zh" else "hf"
+        self._hub_combo = combo(
             [
-                t("hub_modelscope_full"),
-                t("hub_huggingface_full"),
-            ]
+                ("ms", t("hub_modelscope_full")),
+                ("hf", t("hub_huggingface_full")),
+            ],
+            default_hub,
+            260,
         )
-        # Default source by system language: Chinese -> ModelScope, others -> HuggingFace
-        _sys_lang = get_lang()
-        self._hub_combo.setCurrentIndex(0 if _sys_lang == "zh" else 1)
+        self._hub_combo.setMaximumWidth(320)
         log.info(
-            f"Default hub by lang: {_sys_lang} -> "
-            f"{'ms (ModelScope)' if _sys_lang == 'zh' else 'hf (HuggingFace)'}"
+            f"Default hub by lang: {get_lang()} -> "
+            f"{'ms (ModelScope)' if default_hub == 'ms' else 'hf (HuggingFace)'}"
         )
-        hub_layout.addWidget(self._hub_combo)
-        layout.addWidget(hub_group)
+        self._root.addWidget(Row(t("group_download_source"), None, self._hub_combo))
 
-        proxy_group = QGroupBox(t("group_download_proxy"))
-        proxy_form = QFormLayout(proxy_group)
-        self._proxy_mode = QComboBox()
-        self._proxy_mode.addItems(
-            [t("proxy_none"), t("proxy_system"), t("proxy_custom")]
+        self._proxy_mode = combo(
+            [
+                ("none", t("proxy_none")),
+                ("system", t("proxy_system")),
+                ("custom", t("proxy_custom")),
+            ],
+            "system",
+            180,
         )
-        # Default to following the system proxy for model downloads
-        self._proxy_mode.setCurrentIndex(1)
-        self._proxy_mode.currentIndexChanged.connect(self._on_proxy_mode_changed)
-        self._proxy_url = QLineEdit()
-        self._proxy_url.setPlaceholderText("http://127.0.0.1:7890")
+        self._proxy_url = _line("http://127.0.0.1:7890")
         self._proxy_url.setEnabled(False)
-        self._proxy_url.textEdited.connect(self._reset_countdown)
-        proxy_form.addRow(t("label_proxy"), self._proxy_mode)
-        proxy_form.addRow(t("label_proxy_url"), self._proxy_url)
-        layout.addWidget(proxy_group)
+        self._root.addWidget(Row(t("row_proxy"), None, self._proxy_mode))
+        self._root.addWidget(Row(t("row_proxy_url"), None, self._proxy_url))
 
-        self._download_btn = QPushButton(t("btn_start_download"))
+        self._root.addWidget(self._build_progress(""), 1)
+
+        self._download_btn = PrimaryPushButton(t("btn_start_download"))
         self._download_btn.clicked.connect(self._start_download)
-        layout.addWidget(self._download_btn)
+        self._cancel_btn = PushButton(t("btn_cancel"))
+        self._cancel_btn.clicked.connect(self.reject)
+        self._add_buttons(self._cancel_btn, self._download_btn)
 
-        self._log_view = QTextEdit()
-        self._log_view.setReadOnly(True)
-        self._log_view.setFont(QFont("Consolas", 8))
-        self._log_view.setStyleSheet(
-            "background: #1e1e2e; color: #cdd6f4; border: 1px solid #444;"
-        )
-        self._log_view.hide()
-        layout.addWidget(self._log_view)
-
-        self._error = None
-        self._log_signal.connect(self._append_log)
-        self._log_handler = _LogCapture(self._log_signal.emit)
-
-        # Auto-start countdown
         self._countdown = 15
-        self._auto_timer = QTimer()
+        self._auto_timer = QTimer(self)
         self._auto_timer.setInterval(1000)
         self._auto_timer.timeout.connect(self._tick_countdown)
+        self._proxy_mode.currentIndexChanged.connect(self._on_proxy_mode_changed)
+        self._proxy_url.textEdited.connect(self._reset_countdown)
+        self._hub_combo.currentIndexChanged.connect(self._reset_countdown)
         self._auto_timer.start()
         self._update_btn_countdown()
-
-        self._hub_combo.currentIndexChanged.connect(self._reset_countdown)
+        self.resize(560, self.sizeHint().height())
 
     def _update_btn_countdown(self):
-        self._download_btn.setText(
-            f"{t('btn_start_download')} ({self._countdown}s)"
-        )
+        self._download_btn.setText(f"{t('btn_start_download')} ({self._countdown}s)")
 
     def _reset_countdown(self):
+        if self._capturing:
+            return
         self._countdown = 15
         self._auto_timer.start()
         self._update_btn_countdown()
 
-    def _on_proxy_mode_changed(self, index):
-        self._proxy_url.setEnabled(index == 2)
+    def _on_proxy_mode_changed(self, _index=0):
+        self._proxy_url.setEnabled(self._proxy_mode.currentData() == "custom")
         self._reset_countdown()
 
     def _download_proxy(self) -> str:
-        index = self._proxy_mode.currentIndex()
-        if index == 1:
+        mode = self._proxy_mode.currentData()
+        if mode == "system":
             return "system"
-        if index == 2:
+        if mode == "custom":
             return self._proxy_url.text().strip() or "system"
         return "none"
+
+    def _set_inputs(self, enabled: bool):
+        self._hub_combo.setEnabled(enabled)
+        self._proxy_mode.setEnabled(enabled)
+        self._proxy_url.setEnabled(enabled and self._proxy_mode.currentData() == "custom")
+        self._download_btn.setEnabled(enabled)
 
     def _tick_countdown(self):
         self._countdown -= 1
@@ -278,38 +433,24 @@ class SetupWizardDialog(QDialog):
         else:
             self._update_btn_countdown()
 
-    def _append_log(self, text):
-        self._log_view.append(text)
-        self._log_view.verticalScrollBar().setValue(
-            self._log_view.verticalScrollBar().maximum()
-        )
-
     def _start_download(self):
+        if self._capturing:
+            return
         self._auto_timer.stop()
         self._download_btn.setText(t("btn_start_download"))
-        self._download_btn.setEnabled(False)
-        self._hub_combo.setEnabled(False)
-        self._proxy_mode.setEnabled(False)
-        self._proxy_url.setEnabled(False)
-        self._log_view.show()
-
-        hub = "ms" if self._hub_combo.currentIndex() == 0 else "hf"
+        self._set_inputs(False)
+        self._status.setText(t("status_downloading"))
+        self._progress.show()
+        self.resize(680, min(self.sizeHint().height(), available_screen_height(self)))
         self._proxy = self._download_proxy()
-
-        logging.getLogger().addHandler(self._log_handler)
-        self._orig_stderr = sys.stderr
-        sys.stderr = _StderrCapture(self._log_signal.emit, self._orig_stderr)
-
+        hub = self._hub_combo.currentData() or "ms"
         self._error = None
+        self._begin_capture(stderr=True)
         self._download_thread = threading.Thread(
             target=self._download_worker, args=(hub, self._proxy), daemon=True
         )
         self._download_thread.start()
-
-        self._poll_timer = QTimer()
-        self._poll_timer.setInterval(200)
-        self._poll_timer.timeout.connect(self._check_done)
-        self._poll_timer.start()
+        self._watch_thread()
 
     def _download_worker(self, hub, proxy):
         try:
@@ -320,111 +461,67 @@ class SetupWizardDialog(QDialog):
             log.error(f"Download failed: {e}", exc_info=True)
 
     def _check_done(self):
-        if self._download_thread.is_alive():
+        if self._closing or self._download_thread.is_alive():
             return
         self._poll_timer.stop()
-        sys.stderr = self._orig_stderr
-        logging.getLogger().removeHandler(self._log_handler)
-
         if self._error:
-            self._append_log(f"\n{t('download_failed').format(error=self._error)}")
-            self._download_btn.setEnabled(True)
+            self._mark_failed(t("download_failed").format(error=self._error))
             self._download_btn.setText(t("btn_retry"))
-            self._hub_combo.setEnabled(True)
-            self._proxy_mode.setEnabled(True)
-            self._proxy_url.setEnabled(self._proxy_mode.currentIndex() == 2)
+            self._set_inputs(True)
             return
-
-        self._append_log(f"\n{t('download_complete')}")
-        hub = "ms" if self._hub_combo.currentIndex() == 0 else "hf"
+        self._mark_ok(t("download_complete"))
+        hub = self._hub_combo.currentData() or "ms"
         from control_panel import _save_settings
 
-        settings = {
-            "hub": hub,
-            "download_proxy": self._proxy,
-            "asr_engine": "funasr",
-            "funasr_model": "sensevoice-small",
-            "vad_mode": "silero",
-            "vad_threshold": 0.3,
-            "energy_threshold": 0.02,
-            "min_speech_duration": 1.0,
-            "max_speech_duration": 8.0,
-            "silence_mode": "auto",
-            "silence_duration": 0.8,
-            "asr_language": "auto",
-            "target_language": "zh",
-        }
-        _save_settings(settings)
-        QTimer.singleShot(500, self.accept)
+        _save_settings(
+            {
+                "hub": hub,
+                "download_proxy": self._proxy,
+                "asr_engine": "funasr",
+                "funasr_model": "sensevoice-small",
+                "vad_mode": "silero",
+                "vad_threshold": 0.3,
+                "energy_threshold": 0.02,
+                "min_speech_duration": 1.0,
+                "max_speech_duration": 8.0,
+                "silence_mode": "auto",
+                "silence_duration": 0.8,
+                "asr_language": "auto",
+                "target_language": "zh",
+            }
+        )
+        self._schedule_accept()
 
 
-class ModelDownloadDialog(QDialog):
-    """Download missing models (non-first-launch) with live log."""
-
-    _log_signal = Signal(str)
-
+class ModelDownloadDialog(_LiveLogDialog):
     def __init__(self, missing_models, hub="ms", proxy="system", parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(t("window_download"))
-        self.setMinimumWidth(520)
-        self.setMinimumHeight(300)
-        self.setWindowFlags(
-            Qt.WindowType.Dialog
-            | Qt.WindowType.WindowTitleHint
-            | Qt.WindowType.CustomizeWindowHint
-            | Qt.WindowType.MSWindowsFixedSizeDialogHint
-        )
-
-        layout = QVBoxLayout(self)
-
+        super().__init__(t("window_download"), parent)
+        self.setMinimumHeight(360)
         names = ", ".join(m["name"] for m in missing_models)
-        info = QLabel(t("downloading_models").format(names=names))
-        info.setWordWrap(True)
-        layout.addWidget(info)
-
-        self._log_view = QTextEdit()
-        self._log_view.setReadOnly(True)
-        self._log_view.setFont(QFont("Consolas", 8))
-        self._log_view.setStyleSheet(
-            "background: #1e1e2e; color: #cdd6f4; border: 1px solid #444;"
-        )
-        layout.addWidget(self._log_view)
-
-        self._close_btn = QPushButton(t("btn_close"))
-        self._close_btn.clicked.connect(self.reject)
-        self._close_btn.hide()
-        layout.addWidget(self._close_btn)
+        pane = self._build_progress(t("downloading_models").format(names=names))
+        pane.show()
+        self._root.addWidget(pane)
+        self._cancel_btn = PushButton(t("btn_cancel"))
+        self._cancel_btn.clicked.connect(self.reject)
+        self._add_buttons(self._cancel_btn)
+        self.resize(680, self.sizeHint().height())
 
         self._missing = missing_models
         self._hub = hub
         self._proxy = proxy
         self._error = None
-
-        self._log_signal.connect(self._append_log)
-        self._log_handler = _LogCapture(self._log_signal.emit)
-
-        QTimer.singleShot(100, self._start_download)
-
-    def _append_log(self, text):
-        self._log_view.append(text)
-        self._log_view.verticalScrollBar().setValue(
-            self._log_view.verticalScrollBar().maximum()
-        )
+        self._kick = QTimer(self)
+        self._kick.setSingleShot(True)
+        self._kick.timeout.connect(self._start_download)
+        self._kick.start(100)
 
     def _start_download(self):
-        logging.getLogger().addHandler(self._log_handler)
-        self._orig_stderr = sys.stderr
-        sys.stderr = _StderrCapture(self._log_signal.emit, self._orig_stderr)
-
-        self._download_thread = threading.Thread(
-            target=self._download_worker, daemon=True
-        )
+        if self._closing or self._capturing:
+            return
+        self._begin_capture(stderr=True)
+        self._download_thread = threading.Thread(target=self._download_worker, daemon=True)
         self._download_thread.start()
-
-        self._poll_timer = QTimer()
-        self._poll_timer.setInterval(200)
-        self._poll_timer.timeout.connect(self._check_done)
-        self._poll_timer.start()
+        self._watch_thread()
 
     def _download_worker(self):
         try:
@@ -456,139 +553,104 @@ class ModelDownloadDialog(QDialog):
             log.error(f"Download failed: {e}", exc_info=True)
 
     def _check_done(self):
-        if self._download_thread.is_alive():
+        if self._closing or self._download_thread.is_alive():
             return
         self._poll_timer.stop()
-        sys.stderr = self._orig_stderr
-        logging.getLogger().removeHandler(self._log_handler)
-
         if self._error:
-            self._append_log(f"\n{t('download_failed').format(error=self._error)}")
-            self._close_btn.show()
+            self._mark_failed(t("download_failed").format(error=self._error))
             return
-
-        self._append_log(f"\n{t('download_complete')}")
-        QTimer.singleShot(500, self.accept)
+        self._mark_ok(t("download_complete"))
+        self._schedule_accept()
 
 
 class ModelEditDialog(QDialog):
-    """Dialog for adding/editing a model configuration."""
-
     def __init__(self, parent=None, model_data=None):
         super().__init__(parent)
-        self.setWindowTitle(
-            t("dialog_edit_model") if model_data else t("dialog_add_model")
-        )
-        self.setMinimumWidth(500)
+        self.setWindowTitle(t("dialog_edit_model") if model_data else t("dialog_add_model"))
+        self.setMinimumWidth(600)
 
         root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
         content = QWidget()
-        content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(0, 0, 0, 0)
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 8, 0)
+        lay.setSpacing(4)
 
-        # --- Basic section ---
-        basic_group = QGroupBox()
-        basic_group.setFlat(True)
-        layout = QFormLayout(basic_group)
-
-        self._name = QLineEdit()
-        self._api_base = QLineEdit()
-        self._api_key = QLineEdit()
-        self._api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._model = QLineEdit()
-
-        self._proxy_mode = QComboBox()
-        self._proxy_mode.addItems(
-            [t("proxy_none"), t("proxy_system"), t("proxy_custom")]
+        self._name = _line()
+        self._api_base = _line()
+        self._api_key = PasswordLineEdit()
+        self._api_key.setMinimumWidth(240)
+        self._api_key.setMaximumWidth(320)
+        self._model = _line()
+        self._proxy_mode = combo(
+            [
+                ("none", t("proxy_none")),
+                ("system", t("proxy_system")),
+                ("custom", t("proxy_custom")),
+            ],
+            "none",
+            180,
         )
-        self._proxy_mode.currentIndexChanged.connect(self._on_proxy_mode_changed)
-        self._proxy_url = QLineEdit()
-        self._proxy_url.setPlaceholderText("http://127.0.0.1:7890")
+        self._proxy_url = _line("http://127.0.0.1:7890")
         self._proxy_url.setEnabled(False)
+        self._proxy_mode.currentIndexChanged.connect(self._on_proxy_mode_changed)
 
-        self._no_system_role = QCheckBox(t("no_system_role"))
-        self._no_system_role.setToolTip(t("no_system_role_hint"))
-        self._thinking_style = QComboBox()
-        for style_key in ("auto", "deepseek", "qwen", "vllm", "openai", "off"):
-            self._thinking_style.addItem(t(f"thinking_style_{style_key}"), style_key)
-        self._thinking_style.setToolTip(t("thinking_style_hint"))
-        self._streaming = QCheckBox(t("streaming"))
-        self._streaming.setToolTip(t("streaming_hint"))
+        lay.addWidget(_section(t("sec_connection"), first=True))
+        lay.addWidget(Row(t("row_name"), None, self._name))
+        lay.addWidget(Row(t("row_api_base"), None, self._api_base))
+        lay.addWidget(Row(t("row_api_key"), None, self._api_key))
+        lay.addWidget(Row(t("row_model"), None, self._model))
+        lay.addWidget(Row(t("row_proxy"), None, self._proxy_mode))
+        lay.addWidget(Row(t("row_proxy_url"), None, self._proxy_url))
+
+        self._streaming = switch()
         self._streaming.setChecked(True)
-        self._json_response = QCheckBox(t("json_response"))
+        self._streaming.setToolTip(t("streaming_hint"))
+        self._json_response = switch()
         self._json_response.setToolTip(t("json_response_hint"))
-        self._context_turns = QSpinBox()
+        self._thinking_style = combo(
+            [
+                (key, t(f"thinking_style_{key}"))
+                for key in ("auto", "deepseek", "qwen", "vllm", "openai", "off")
+            ],
+            "auto",
+            220,
+        )
+        self._thinking_style.setMaximumWidth(300)
+        self._thinking_style.setToolTip(t("thinking_style_hint"))
+        self._no_system_role = switch()
+        self._no_system_role.setToolTip(t("no_system_role_hint"))
+        self._context_turns = SpinBox()
         self._context_turns.setRange(0, 20)
         self._context_turns.setValue(0)
         self._context_turns.setToolTip(t("context_turns_hint"))
+        self._context_turns.setMinimumWidth(120)
 
-        price_suffix = t("price_suffix")
-        self._input_price = QDoubleSpinBox()
-        self._input_price.setRange(0, 999)
-        self._input_price.setDecimals(2)
-        self._input_price.setSuffix(price_suffix)
-        self._input_price.setSpecialValueText("—")
-        self._output_price = QDoubleSpinBox()
-        self._output_price.setRange(0, 999)
-        self._output_price.setDecimals(2)
-        self._output_price.setSuffix(price_suffix)
-        self._output_price.setSpecialValueText("—")
+        lay.addWidget(_section(t("sec_behaviour")))
+        lay.addWidget(Row(t("row_streaming"), None, self._streaming))
+        lay.addWidget(Row(t("row_json_response"), None, self._json_response))
+        lay.addWidget(Row(t("row_thinking"), None, self._thinking_style))
+        lay.addWidget(Row(t("row_no_system_role"), None, self._no_system_role))
+        lay.addWidget(Row(t("row_context_turns"), None, self._context_turns))
 
-        price_row = QHBoxLayout()
-        price_row.addWidget(QLabel(t("label_input_price")))
-        price_row.addWidget(self._input_price)
-        price_row.addWidget(QLabel(t("label_output_price")))
-        price_row.addWidget(self._output_price)
+        self._input_price = _price_box()
+        self._output_price = _price_box()
+        lay.addWidget(_section(t("sec_pricing")))
+        lay.addWidget(Row(t("row_input_price"), None, self._input_price))
+        lay.addWidget(Row(t("row_output_price"), None, self._output_price))
 
-        layout.addRow(t("label_display_name"), self._name)
-        layout.addRow(t("label_api_base"), self._api_base)
-        layout.addRow(t("label_api_key"), self._api_key)
-        layout.addRow(t("label_model"), self._model)
-        layout.addRow(t("label_proxy"), self._proxy_mode)
-        layout.addRow(t("label_proxy_url"), self._proxy_url)
-        layout.addRow(t("label_pricing"), price_row)
-        layout.addRow(t("label_context_turns"), self._context_turns)
-        layout.addRow(t("label_thinking"), self._thinking_style)
-        layout.addRow("", self._streaming)
-        layout.addRow("", self._json_response)
-        layout.addRow("", self._no_system_role)
-
-        content_layout.addWidget(basic_group)
-
-        # --- Advanced section ---
-        adv_group = QGroupBox(t("label_advanced_params"))
-        adv_layout = QFormLayout(adv_group)
-        adv_group.setToolTip(t("override_hint"))
-
-        self._adv_temperature = QDoubleSpinBox()
-        self._adv_temperature.setRange(0.0, 2.0)
-        self._adv_temperature.setDecimals(2)
-        self._adv_temperature.setSingleStep(0.1)
-        self._adv_temperature.setValue(0.3)
-
-        self._adv_top_p = QDoubleSpinBox()
-        self._adv_top_p.setRange(0.0, 1.0)
-        self._adv_top_p.setDecimals(2)
-        self._adv_top_p.setSingleStep(0.05)
-        self._adv_top_p.setValue(1.0)
-
-        self._adv_max_tokens = QSpinBox()
+        self._fold = _Fold(t("label_advanced_params"))
+        self._fold.toggled.connect(self._on_fold)
+        self._adv_temperature = self._dspin(0.0, 2.0, 0.1, 0.3)
+        self._adv_top_p = self._dspin(0.0, 1.0, 0.05, 1.0)
+        self._adv_max_tokens = SpinBox()
         self._adv_max_tokens.setRange(1, 32768)
         self._adv_max_tokens.setValue(256)
-
-        self._adv_freq_penalty = QDoubleSpinBox()
-        self._adv_freq_penalty.setRange(-2.0, 2.0)
-        self._adv_freq_penalty.setDecimals(2)
-        self._adv_freq_penalty.setSingleStep(0.1)
-
-        self._adv_presence_penalty = QDoubleSpinBox()
-        self._adv_presence_penalty.setRange(-2.0, 2.0)
-        self._adv_presence_penalty.setDecimals(2)
-        self._adv_presence_penalty.setSingleStep(0.1)
-
-        self._adv_seed = QSpinBox()
+        self._adv_freq_penalty = self._dspin(-2.0, 2.0, 0.1, 0.0)
+        self._adv_presence_penalty = self._dspin(-2.0, 2.0, 0.1, 0.0)
+        self._adv_seed = SpinBox()
         self._adv_seed.setRange(0, 2_000_000_000)
-
         self._adv_rows = {
             "temperature": self._make_override_row(self._adv_temperature),
             "top_p": self._make_override_row(self._adv_top_p),
@@ -597,124 +659,195 @@ class ModelEditDialog(QDialog):
             "presence_penalty": self._make_override_row(self._adv_presence_penalty),
             "seed": self._make_override_row(self._adv_seed),
         }
-        adv_layout.addRow(t("label_temperature"), self._adv_rows["temperature"][1])
-        adv_layout.addRow(t("label_top_p"), self._adv_rows["top_p"][1])
-        adv_layout.addRow(t("label_max_tokens"), self._adv_rows["max_tokens"][1])
-        adv_layout.addRow(
-            t("label_frequency_penalty"), self._adv_rows["frequency_penalty"][1]
-        )
-        adv_layout.addRow(
-            t("label_presence_penalty"), self._adv_rows["presence_penalty"][1]
-        )
-        adv_layout.addRow(t("label_seed"), self._adv_rows["seed"][1])
+        labels = {
+            "temperature": t("label_temperature"),
+            "top_p": t("label_top_p"),
+            "max_tokens": t("label_max_tokens"),
+            "frequency_penalty": t("label_frequency_penalty"),
+            "presence_penalty": t("label_presence_penalty"),
+            "seed": t("label_seed"),
+        }
+        for key, (_cb, box, _widget) in self._adv_rows.items():
+            self._fold.body_lay.addWidget(Row(labels[key], None, box))
 
-        self._adv_extra_body = QTextEdit()
-        self._adv_extra_body.setPlaceholderText(
-            '{"thinking": {"type": "disabled"}}'
-        )
+        self._adv_extra_body = PlainTextEdit()
+        self._adv_extra_body.setPlaceholderText('{"thinking": {"type": "disabled"}}')
         self._adv_extra_body.setToolTip(t("extra_body_hint"))
-        self._adv_extra_body.setFixedHeight(70)
-        adv_layout.addRow(t("label_extra_body"), self._adv_extra_body)
-
-        content_layout.addWidget(adv_group)
+        self._adv_extra_body.setFixedHeight(88)
+        self._adv_extra_body.setMinimumWidth(260)
+        self._adv_extra_body.textChanged.connect(self._on_extra_changed)
+        self._extra_error = CaptionLabel("")
+        self._extra_error.setTextColor(_ERROR_LIGHT, _ERROR_DARK)
+        self._extra_error.setWordWrap(True)
+        self._extra_error.hide()
+        extra_col = QWidget()
+        extra_lay = QVBoxLayout(extra_col)
+        extra_lay.setContentsMargins(0, 0, 0, 0)
+        extra_lay.setSpacing(2)
+        extra_lay.addWidget(self._adv_extra_body)
+        extra_lay.addWidget(self._extra_error)
+        self._fold.body_lay.addWidget(Row(t("label_extra_body"), None, extra_col))
+        lay.addWidget(self._fold)
+        lay.addStretch(1)
         root.addWidget(make_scroll_area(content), 1)
 
-        # --- Populate from model_data ---
+        self._cancel_btn = PushButton(t("btn_cancel"))
+        self._cancel_btn.clicked.connect(self.reject)
+        self._save_btn = PrimaryPushButton(t("btn_save"))
+        self._save_btn.setDefault(True)
+        self._save_btn.clicked.connect(self._on_accept)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch(1)
+        buttons.addWidget(self._cancel_btn)
+        buttons.addWidget(self._save_btn)
+        root.addLayout(buttons)
+
         if model_data:
-            self._name.setText(model_data.get("name", ""))
-            self._api_base.setText(model_data.get("api_base", ""))
-            self._api_key.setText(model_data.get("api_key", ""))
-            self._model.setText(model_data.get("model", ""))
-            proxy = model_data.get("proxy", "none")
-            if proxy == "system":
-                self._proxy_mode.setCurrentIndex(1)
-            elif proxy not in ("none", "system") and proxy:
-                self._proxy_mode.setCurrentIndex(2)
-                self._proxy_url.setText(proxy)
-            else:
-                self._proxy_mode.setCurrentIndex(0)
-            self._no_system_role.setChecked(model_data.get("no_system_role", False))
-            style = model_data.get("thinking_style")
-            if style is None:
-                # Migrate the legacy no_think bool
-                style = "auto" if model_data.get("no_think", True) else "off"
-            style_idx = self._thinking_style.findData(style)
-            if style_idx >= 0:
-                self._thinking_style.setCurrentIndex(style_idx)
-            self._streaming.setChecked(model_data.get("streaming", True))
-            self._json_response.setChecked(model_data.get("json_response", False))
-            self._context_turns.setValue(model_data.get("context_turns", 0))
-            self._input_price.setValue(model_data.get("input_price", 0))
-            self._output_price.setValue(model_data.get("output_price", 0))
+            self._load(model_data)
+        self._on_proxy_mode_changed()
+        self._fit()
 
-            overrides = model_data.get("overrides") or {}
-            for key, (cb, _row, widget) in self._adv_rows.items():
-                if key in overrides and overrides[key] is not None:
-                    cb.setChecked(True)
-                    if isinstance(widget, QSpinBox):
-                        widget.setValue(int(overrides[key]))
-                    else:
-                        widget.setValue(float(overrides[key]))
-            extra_body = model_data.get("extra_body")
-            if extra_body:
-                try:
-                    self._adv_extra_body.setPlainText(
-                        json.dumps(extra_body, ensure_ascii=False, indent=2)
-                    )
-                except (TypeError, ValueError):
-                    pass
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self._on_accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-        hint = self.sizeHint()
-        self.resize(hint.width(), min(hint.height(), available_screen_height(self)))
+    def _dspin(self, lo, hi, step, value) -> DoubleSpinBox:
+        box = DoubleSpinBox()
+        box.setRange(lo, hi)
+        box.setDecimals(2)
+        box.setSingleStep(step)
+        box.setValue(value)
+        box.setMinimumWidth(120)
+        return box
 
     def _make_override_row(self, widget):
-        """Build a [checkbox + widget] row that disables the widget when unchecked."""
-        cb = QCheckBox(t("override_enable"))
+        cb = CheckBox(t("override_enable"))
+        cb.setToolTip(t("override_hint"))
         widget.setEnabled(False)
         cb.toggled.connect(widget.setEnabled)
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
         h.addWidget(cb)
-        h.addWidget(widget, 1)
+        h.addWidget(widget)
         return cb, row, widget
 
-    def _on_proxy_mode_changed(self, index):
-        self._proxy_url.setEnabled(index == 2)
+    def _fit(self):
+        hint = self.sizeHint()
+        self.resize(640, min(max(hint.height(), 480), available_screen_height(self)))
+
+    def _on_fold(self, open_):
+        self._fit()
+        if open_:
+            QTimer.singleShot(0, lambda: self._reveal(self._fold.body))
+
+    def _reveal(self, widget):
+        area = self.findChild(_ContentSizedScrollArea)
+        if area is None:
+            return
+        bar = area.verticalScrollBar()
+
+        def go(*_args):
+            area.ensureWidgetVisible(widget, 16, 72)
+
+        go()
+        bar.rangeChanged.connect(go)
+
+        def stop():
+            try:
+                bar.rangeChanged.disconnect(go)
+            except (RuntimeError, TypeError):
+                pass
+
+        QTimer.singleShot(100, stop)
+
+    def _on_proxy_mode_changed(self, _index=0):
+        self._proxy_url.setEnabled(self._proxy_mode.currentData() == "custom")
+
+    def _load(self, model_data: dict):
+        self._name.setText(model_data.get("name", ""))
+        self._api_base.setText(model_data.get("api_base", ""))
+        self._api_key.setText(model_data.get("api_key", ""))
+        self._model.setText(model_data.get("model", ""))
+        proxy = model_data.get("proxy", "none")
+        if proxy == "system":
+            mode = "system"
+        elif proxy not in ("none", "system") and proxy:
+            mode = "custom"
+            self._proxy_url.setText(proxy)
+        else:
+            mode = "none"
+        index = self._proxy_mode.findData(mode)
+        if index >= 0:
+            self._proxy_mode.setCurrentIndex(index)
+        self._no_system_role.setChecked(bool(model_data.get("no_system_role", False)))
+        style = model_data.get("thinking_style")
+        if style is None:
+            # Legacy no_think bool: false means do not send a disable param.
+            style = "auto" if model_data.get("no_think", True) else "off"
+        style_idx = self._thinking_style.findData(style)
+        if style_idx >= 0:
+            self._thinking_style.setCurrentIndex(style_idx)
+        self._streaming.setChecked(bool(model_data.get("streaming", True)))
+        self._json_response.setChecked(bool(model_data.get("json_response", False)))
+        self._context_turns.setValue(int(model_data.get("context_turns", 0)))
+        self._input_price.setValue(float(model_data.get("input_price", 0) or 0))
+        self._output_price.setValue(float(model_data.get("output_price", 0) or 0))
+
+        overrides = model_data.get("overrides") or {}
+        for key, (cb, _row, widget) in self._adv_rows.items():
+            if key in overrides and overrides[key] is not None:
+                cb.setChecked(True)
+                if isinstance(widget, QDoubleSpinBox):
+                    widget.setValue(float(overrides[key]))
+                else:
+                    widget.setValue(int(overrides[key]))
+        extra_body = model_data.get("extra_body")
+        if extra_body:
+            try:
+                self._adv_extra_body.setPlainText(
+                    json.dumps(extra_body, ensure_ascii=False, indent=2)
+                )
+            except (TypeError, ValueError):
+                pass
 
     def _parse_extra_body(self):
-        """Return (ok, data_or_error_msg). Empty text → (True, None)."""
         text = self._adv_extra_body.toPlainText().strip()
         if not text:
             return True, None
         try:
             data = json.loads(text)
-        except json.JSONDecodeError as e:
-            return False, f"{e}"
+        except json.JSONDecodeError:
+            return False, t("extra_body_invalid")
         if not isinstance(data, dict):
-            return False, "extra_body must be a JSON object"
+            return False, t("extra_body_invalid")
         return True, data
 
-    def _on_accept(self):
-        ok, _ = self._parse_extra_body()
-        if not ok:
-            QMessageBox.warning(
-                self, t("error_title"), t("extra_body_invalid")
-            )
+    def _show_extra_error(self, text: str):
+        self._extra_error.setText(text)
+        self._extra_error.setVisible(bool(text))
+
+    def _on_extra_changed(self):
+        if not self._extra_error.isVisible():
             return
+        ok, _msg = self._parse_extra_body()
+        if ok:
+            self._show_extra_error("")
+
+    def _on_accept(self):
+        ok, message = self._parse_extra_body()
+        if not ok:
+            self._show_extra_error(message)
+            self._fold.set_open(True)
+            self._adv_extra_body.setFocus()
+            QTimer.singleShot(0, lambda: self._reveal(self._extra_error))
+            return
+        self._show_extra_error("")
         self.accept()
 
     def get_data(self) -> dict:
-        proxy_idx = self._proxy_mode.currentIndex()
-        if proxy_idx == 1:
+        mode = self._proxy_mode.currentData()
+        if mode == "system":
             proxy = "system"
-        elif proxy_idx == 2:
+        elif mode == "custom":
             proxy = self._proxy_url.text().strip() or "none"
         else:
             proxy = "none"
@@ -737,9 +870,9 @@ class ModelEditDialog(QDialog):
         if self._context_turns.value() > 0:
             result["context_turns"] = self._context_turns.value()
         if self._input_price.value() > 0:
-            result["input_price"] = self._input_price.value()
+            result["input_price"] = round(self._input_price.value(), 2)
         if self._output_price.value() > 0:
-            result["output_price"] = self._output_price.value()
+            result["output_price"] = round(self._output_price.value(), 2)
 
         overrides = {}
         for key, (cb, _row, widget) in self._adv_rows.items():
@@ -770,7 +903,7 @@ def _changelog_to_html(text: str) -> str:
         elif stripped.startswith("## "):
             lines.append(f"<h2>{stripped[3:]}</h2>")
         elif stripped.startswith("# "):
-            continue  # skip file title
+            continue
         elif stripped.startswith("- "):
             item = stripped[2:]
             item = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", item)
@@ -791,13 +924,9 @@ def _load_latest_changelog() -> tuple[str, str]:
     if not path.exists():
         return "", ""
     text = path.read_text("utf-8")
-    # First H2 (## date) is the latest entry and serves as the tracking key
     m = re.search(r"^## (.+)$", text, re.MULTILINE)
     if not m:
         return "", ""
     title = m.group(1).strip()
-    # Drop the top-level file heading (# Title) — keep everything from first H2 onwards
     body = text[m.start():]
     return title, _changelog_to_html(body)
-
-

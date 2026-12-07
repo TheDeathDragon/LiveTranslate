@@ -19,8 +19,11 @@ from qfluentwidgets import (
     FluentWindow,
     IconWidget,
     InfoBadge,
+    EditableComboBox,
     LineEdit,
     MessageBox,
+    MessageBoxBase,
+    ProgressBar,
     NavigationItemPosition,
     PlainTextEdit,
     PrimaryPushButton,
@@ -29,12 +32,13 @@ from qfluentwidgets import (
     Slider,
     SpinBox,
     StrongBodyLabel,
-    SwitchButton,
+    SubtitleLabel,
     TextBrowser,
     TextEdit,
     TransparentToolButton,
 )
 
+import fonts
 import theme
 from benchmark import run_benchmark
 from dialogs import ModelEditDialog, available_screen_height
@@ -46,7 +50,8 @@ from model_manager import (
     format_size,
     funasr_model_options,
     funasr_supports_padding,
-    get_cache_entries,
+    delete_storage_entry,
+    scan_storage,
     list_local_faster_whisper_models,
     migrate_funasr_settings,
     normalize_funasr_model_key,
@@ -54,7 +59,7 @@ from model_manager import (
 )
 from i18n import LANGUAGES, get_lang, t
 from subtitle_settings import SubtitleSettingsWidget
-from ui_kit import Page, Row, SwatchRow, combo, muted
+from ui_kit import Page, Row, SwatchRow, combo, muted, switch
 
 log = logging.getLogger("LiveTranslate.Panel")
 
@@ -148,6 +153,97 @@ class _ModelCard(CardWidget):
         self.clicked.connect(lambda: panel._edit_model(index))
 
 
+class _LocalModelDialog(MessageBoxBase):
+    _progress = Signal(int, int)
+    _finished = Signal(str, str)
+
+    def __init__(self, parent=None):
+        import local_mt
+
+        super().__init__(parent)
+        self.installed_id = None
+        self._cancel = threading.Event()
+        self._running = False
+        done = {i["id"] for i in local_mt.installed() if i.get("kind") == "model"}
+        title = SubtitleLabel(t("dialog_local_model_title"))
+        self._combo = ComboBox()
+        for mid, spec in local_mt.MODELS.items():
+            size = f"{spec['size'] / 1024 ** 3:.1f} GB"
+            mark = t("local_installed") if mid in done else size
+            self._combo.addItem(f"{spec['name']}  ({mark})", userData=mid)
+        self._status = CaptionLabel(t("local_model_hint").format(variant=local_mt.detect_variant()))
+        self._status.setWordWrap(True)
+        self._bar = ProgressBar()
+        self._bar.setRange(0, 1000)
+        self._bar.hide()
+        self.viewLayout.addWidget(title)
+        self.viewLayout.addWidget(self._combo)
+        self.viewLayout.addWidget(self._bar)
+        self.viewLayout.addWidget(self._status)
+        self.widget.setMinimumWidth(440)
+        self.cancelButton.setText(t("btn_cancel"))
+        self._progress.connect(self._on_progress)
+        self._finished.connect(self._on_finished)
+        self._done = done
+        self._combo.currentIndexChanged.connect(self._sync_button)
+        self._sync_button()
+
+    def _sync_button(self):
+        self.yesButton.setText(t("btn_use") if self._combo.currentData() in self._done else t("btn_install"))
+
+    def validate(self):
+        if self.installed_id:
+            return True
+        if not self._running:
+            self._start()
+        return False
+
+    def _start(self):
+        import local_mt
+
+        mid = self._combo.currentData()
+        self._running = True
+        self._cancel.clear()
+        self._combo.setEnabled(False)
+        self.yesButton.setEnabled(False)
+        self._bar.show()
+        self._bar.setValue(0)
+        self._status.setText(t("local_downloading"))
+
+        def run():
+            try:
+                local_mt.install(mid, progress=lambda d, n, _s: self._progress.emit(d, n), cancel=self._cancel)
+                self._finished.emit(mid, "")
+            except local_mt.DownloadCancelled:
+                self._finished.emit("", "")
+            except Exception as e:
+                self._finished.emit("", str(e) or type(e).__name__)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_progress(self, done, total):
+        if total > 0:
+            self._bar.setValue(int(done * 1000 / total))
+            self._status.setText(f"{done / 1024 ** 2:.0f} / {total / 1024 ** 2:.0f} MB")
+
+    def _on_finished(self, mid, error):
+        self._running = False
+        self._combo.setEnabled(True)
+        self.yesButton.setEnabled(True)
+        if mid:
+            self.installed_id = mid
+            self.accept()
+            return
+        self._bar.hide()
+        self._status.setText(t("local_failed").format(error=error) if error else t("local_cancelled"))
+
+    def reject(self):
+        if self._running:
+            self._cancel.set()
+            return
+        super().reject()
+
+
 class ControlPanel(FluentWindow):
     settings_changed = Signal(dict)
     model_changed = Signal(dict)
@@ -158,6 +254,10 @@ class ControlPanel(FluentWindow):
     reset_positions = Signal()
     _bench_result = Signal(str)
     _cache_result = Signal(list)
+    _anki_result = Signal(dict)
+    _update_result = Signal(object)
+    _font_progress = Signal(str, int, int)
+    _font_done = Signal(str, str)
 
     def __init__(self, config, saved_settings=None):
         super().__init__()
@@ -176,6 +276,10 @@ class ControlPanel(FluentWindow):
         self._save_timer.timeout.connect(self._do_auto_save)
         self._bench_result.connect(self._on_bench_result)
         self._cache_result.connect(self._on_cache_result)
+        self._anki_result.connect(self._on_anki_result)
+        self._update_result.connect(self._on_update_result)
+        self._font_progress.connect(self._on_font_progress)
+        self._font_done.connect(self._on_font_done)
 
         self._pages = [
             (self._build_general(), FIF.HOME, t("nav_general"), NavigationItemPosition.TOP),
@@ -247,9 +351,12 @@ class ControlPanel(FluentWindow):
         p.add(self._models_box)
         add = PrimaryPushButton(FIF.ADD, t("btn_add_model"))
         add.clicked.connect(self._add_model)
+        local = PushButton(FIF.DOWNLOAD, t("btn_local_model"))
+        local.clicked.connect(self._install_local_model)
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 6, 0, 0)
         bar.addWidget(add)
+        bar.addWidget(local)
         bar.addStretch(1)
         holder = QWidget()
         holder.setLayout(bar)
@@ -323,6 +430,20 @@ class ControlPanel(FluentWindow):
                 self._current_settings.setdefault("models", []).append(data)
                 self._models_changed()
 
+    def _install_local_model(self):
+        import local_mt
+
+        dlg = _LocalModelDialog(self)
+        if not dlg.exec() or not dlg.installed_id:
+            return
+        models = self._current_settings.setdefault("models", [])
+        for i, m in enumerate(models):
+            if m.get("local") == dlg.installed_id:
+                self.set_active_model(i)
+                return
+        models.append(local_mt.model_entry(dlg.installed_id))
+        self.set_active_model(len(models) - 1)
+
     def _edit_model(self, row: int):
         models = self._current_settings.get("models", [])
         if not 0 <= row < len(models):
@@ -330,6 +451,9 @@ class ControlPanel(FluentWindow):
         dlg = ModelEditDialog(self, models[row])
         if dlg.exec():
             data = dlg.get_data()
+            for k in ("local", "system_prompt"):
+                if k in models[row]:
+                    data.setdefault(k, models[row][k])
             if data["name"] and data["model"]:
                 models[row] = data
                 self._models_changed()
@@ -471,7 +595,7 @@ class ControlPanel(FluentWindow):
         r.add(self._silence_duration)
         self._silence_duration.setEnabled(s.get("silence_mode", "auto") != "auto")
 
-        self._incremental_asr_cb = SwitchButton()
+        self._incremental_asr_cb = switch()
         self._incremental_asr_cb.setChecked(bool(s.get("incremental_asr", False)))
         self._incremental_asr_cb.checkedChanged.connect(self._on_incremental_changed)
         p.add(Row(t("row_incremental"), t("desc_incremental"), self._incremental_asr_cb))
@@ -754,6 +878,12 @@ class ControlPanel(FluentWindow):
         self._accent = SwatchRow(theme.ACCENTS, s.get("accent_color", theme.DEFAULT_ACCENT))
         self._accent.picked.connect(self._on_accent_changed)
         p.add(Row(t("row_accent"), None, self._accent))
+        self._ui_font = ComboBox()
+        self._ui_font.setMaxVisibleItems(14)
+        self._ui_font.setMinimumWidth(220)
+        self._fill_ui_fonts(s.get("ui_font", ""))
+        self._ui_font.currentIndexChanged.connect(self._on_ui_font_changed)
+        p.add(Row(t("row_ui_font"), None, self._ui_font))
 
         p.section(t("sec_overlay"))
         names = [(k, t("scheme_default") if k == "default" else t(f"preset_{k}")) for k in theme.SCHEME_ORDER]
@@ -804,6 +934,13 @@ class ControlPanel(FluentWindow):
             self._color_btns[key] = btn
             self._custom_rows.append(p.add(Row(t(label), None, btn)))
 
+        p.section(t("sec_fonts"))
+        self._font_rows = {}
+        for fid in fonts.FONTS:
+            row = p.add(Row(t(f"font_{fid}"), None))
+            self._font_rows[fid] = row
+            self._sync_font_row(fid)
+
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 14, 0, 0)
         reset = PushButton(FIF.CANCEL, t("btn_reset_style"))
@@ -817,6 +954,89 @@ class ControlPanel(FluentWindow):
         holder.setLayout(bar)
         p.add(holder)
         return p
+
+    def _fill_ui_fonts(self, current):
+        self._ui_font.blockSignals(True)
+        self._ui_font.clear()
+        self._ui_font.addItem(t("ui_font_default"), userData="")
+        extra = []
+        for k in fonts.installed():
+            fam = fonts.FONTS[k]["family"]
+            extra.append(fam)
+            self._ui_font.addItem(t(f"font_{k}"), userData=fam)
+        for fam in _font_families():
+            if fam not in extra:
+                self._ui_font.addItem(fam, userData=fam)
+        i = self._ui_font.findData(current)
+        self._ui_font.setCurrentIndex(i if i >= 0 else 0)
+        self._ui_font.blockSignals(False)
+
+    def _on_ui_font_changed(self):
+        fam = self._ui_font.currentData() or ""
+        self._current_settings["ui_font"] = fam
+        theme.apply_app_font(fam, refresh=True)
+        self._auto_save()
+
+    def _sync_font_row(self, fid):
+        row = self._font_rows[fid]
+        while row._h.count() > 1:
+            w = row._h.takeAt(1).widget()
+            if w:
+                w.deleteLater()
+        size = f"{fonts.total_size(fid) / 1024 ** 2:.0f} MB"
+        if fonts.is_installed(fid):
+            row.set_desc(f"{t(f'font_style_{fid}')}  {size}  {t('local_installed')}")
+            b = TransparentToolButton(FIF.DELETE)
+            b.setToolTip(t("btn_delete"))
+            b.clicked.connect(lambda _=False, f=fid: self._delete_font(f))
+        else:
+            row.set_desc(f"{t(f'font_style_{fid}')}  {size}")
+            b = PushButton(FIF.DOWNLOAD, t("btn_download"))
+            b.clicked.connect(lambda _=False, f=fid: self._download_font(f))
+        row.add(b)
+
+    def _download_font(self, fid):
+        row = self._font_rows[fid]
+        for i in range(1, row._h.count()):
+            w = row._h.itemAt(i).widget()
+            if w:
+                w.setEnabled(False)
+        row.set_desc(t("local_downloading"))
+
+        def run():
+            try:
+                fonts.install(fid, progress=lambda d, n: self._font_progress.emit(fid, d, n))
+                self._font_done.emit(fid, "")
+            except Exception as e:
+                self._font_done.emit(fid, str(e) or type(e).__name__)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_font_progress(self, fid, done, total):
+        self._font_rows[fid].set_desc(f"{done / 1024 ** 2:.0f} / {total / 1024 ** 2:.0f} MB")
+
+    def _on_font_done(self, fid, error):
+        self._sync_font_row(fid)
+        if error:
+            self._font_rows[fid].set_desc(t("local_failed").format(error=error))
+            return
+        fonts.register(fid)
+        fam = fonts.FONTS[fid]["family"]
+        self._fill_ui_fonts(self._current_settings.get("ui_font", ""))
+        for c in (self._trans_font_combo, self._orig_font_combo):
+            if c.findText(fam) < 0:
+                c.blockSignals(True)
+                c.insertItem(0, fam)
+                c.blockSignals(False)
+
+    def _delete_font(self, fid):
+        fam = fonts.FONTS[fid]["family"]
+        if self._current_settings.get("ui_font") == fam:
+            self._fill_ui_fonts("")
+            self._on_ui_font_changed()
+        fonts.uninstall(fid)
+        self._sync_font_row(fid)
+        self._font_rows[fid].set_desc(t("hint_restart"))
 
     def _font_pair(self, fams, family, size):
         c = ComboBox()
@@ -922,6 +1142,11 @@ class ControlPanel(FluentWindow):
         self._current_settings["subtitle_mode"] = s
         self._subtitle_widget.update_settings(s)
 
+    def set_obs_status(self, status, url="", port=0):
+        widget = getattr(self, "_subtitle_widget", None)
+        if widget is not None:
+            widget.set_obs_status(status, url, port)
+
     # ---------- Tools ----------
 
     def _build_tools(self):
@@ -941,8 +1166,69 @@ class ControlPanel(FluentWindow):
         self._bench_output.setReadOnly(True)
         self._bench_output.setFont(QFont("Consolas", 9))
         self._bench_output.setMinimumHeight(320)
+        self._bench_output.hide()
         p.add(self._bench_output)
+
+        s = self._current_settings
+        p.section("Anki")
+        self._anki_url = LineEdit()
+        self._anki_url.setText(s.get("anki_url", "http://127.0.0.1:8765"))
+        self._anki_url.setMinimumWidth(220)
+        self._anki_url.editingFinished.connect(self._auto_save)
+        self._anki_test = PushButton(FIF.SYNC, t("anki_connect"))
+        self._anki_test.clicked.connect(self._anki_refresh)
+        self._anki_row = p.add(Row(t("row_anki_url"), t("desc_anki"), self._anki_url))
+        self._anki_row.add(self._anki_test)
+        self._anki_deck = EditableComboBox()
+        self._anki_deck.setText(s.get("anki_deck", "Default"))
+        self._anki_deck.setMinimumWidth(220)
+        self._anki_deck.currentTextChanged.connect(self._auto_save)
+        p.add(Row(t("row_anki_deck"), None, self._anki_deck))
+        self._anki_model = EditableComboBox()
+        self._anki_model.setText(s.get("anki_model", "Basic"))
+        self._anki_model.setMinimumWidth(220)
+        self._anki_model.currentTextChanged.connect(self._auto_save)
+        p.add(Row(t("row_anki_model"), None, self._anki_model))
+        self._anki_front = LineEdit()
+        self._anki_front.setText(s.get("anki_front", "{word}"))
+        self._anki_front.setMinimumWidth(320)
+        self._anki_front.editingFinished.connect(self._auto_save)
+        p.add(Row(t("row_anki_front"), "{word} {sentence} {translation} {time}", self._anki_front))
+        self._anki_back = LineEdit()
+        self._anki_back.setText(s.get("anki_back", "{sentence}<br>{translation}"))
+        self._anki_back.setMinimumWidth(320)
+        self._anki_back.editingFinished.connect(self._auto_save)
+        p.add(Row(t("row_anki_back"), None, self._anki_back))
         return p
+
+    def _anki_refresh(self):
+        url = self._anki_url.text().strip()
+        self._anki_test.setEnabled(False)
+        self._anki_row.set_desc(t("scanning"))
+
+        def _work():
+            import anki
+            try:
+                c = anki.AnkiClient(url)
+                self._anki_result.emit({"version": c.version(), "decks": c.deck_names(), "models": c.model_names()})
+            except anki.AnkiError as e:
+                self._anki_result.emit({"error": str(e)})
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_anki_result(self, r):
+        self._anki_test.setEnabled(True)
+        if "error" in r:
+            self._anki_row.set_desc(r["error"])
+            return
+        self._anki_row.set_desc(t("anki_connected").format(version=r["version"]))
+        for box, items in ((self._anki_deck, r["decks"]), (self._anki_model, r["models"])):
+            cur = box.text()
+            box.blockSignals(True)
+            box.clear()
+            box.addItems(items)
+            box.setText(cur)
+            box.blockSignals(False)
 
     def _run_benchmark(self):
         models = self._current_settings.get("models", [])
@@ -955,6 +1241,7 @@ class ControlPanel(FluentWindow):
         self._bench_btn.setEnabled(False)
         self._bench_btn.setText(t("testing"))
         self._bench_output.clear()
+        self._bench_output.show()
         prompt = self._current_settings.get("system_prompt", DEFAULT_PROMPT)
         try:
             prompt = prompt.format(
@@ -988,7 +1275,7 @@ class ControlPanel(FluentWindow):
         p.add(Row(t("row_hub"), None, self._hub_combo))
 
         p.section(t("sec_records"))
-        self._auto_save_transcript_cb = SwitchButton()
+        self._auto_save_transcript_cb = switch()
         self._auto_save_transcript_cb.setChecked(bool(s.get("auto_save_transcript", True)))
         self._auto_save_transcript_cb.checkedChanged.connect(self._auto_save)
         r = p.add(Row(t("row_transcript"), None, self._auto_save_transcript_cb))
@@ -1006,10 +1293,14 @@ class ControlPanel(FluentWindow):
         self._cache_lay.setContentsMargins(0, 0, 0, 0)
         self._cache_lay.setSpacing(4)
         p.add(self._cache_box)
+        self._dedupe_btn = PushButton(FIF.BROOM, t("btn_remove_duplicates"))
+        self._dedupe_btn.clicked.connect(self._remove_duplicates)
+        self._dedupe_btn.hide()
         del_all = PushButton(FIF.DELETE, t("btn_delete_all_exit"))
         del_all.clicked.connect(self._delete_all_and_exit)
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 6, 0, 0)
+        bar.addWidget(self._dedupe_btn)
         bar.addWidget(del_all)
         bar.addStretch(1)
         holder = QWidget()
@@ -1020,7 +1311,11 @@ class ControlPanel(FluentWindow):
         p.section(t("sec_about"))
         cl = PushButton(FIF.HISTORY, t("btn_changelog"))
         cl.clicked.connect(self._show_changelog)
-        p.add(Row("LiveTranslate", None, cl))
+        self._update_btn = PushButton(FIF.SYNC, t("btn_check_update"))
+        self._update_btn.clicked.connect(self._check_update)
+        self._about_row = Row("LiveTranslate", None, self._update_btn)
+        self._about_row.add(cl)
+        p.add(self._about_row)
         self._system_page = p
         return p
 
@@ -1043,6 +1338,47 @@ class ControlPanel(FluentWindow):
         d.mkdir(parents=True, exist_ok=True)
         os.startfile(str(d))
 
+    def _check_update(self):
+        self._update_btn.setEnabled(False)
+        self._about_row.set_desc(t("update_checking"))
+
+        def run():
+            import updater
+
+            try:
+                self._update_result.emit(updater.check_for_update())
+            except Exception as e:
+                self._update_result.emit(e)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_update_result(self, r):
+        import updater
+        from paths import is_frozen
+
+        self._update_btn.setEnabled(True)
+        if isinstance(r, Exception):
+            self._about_row.set_desc(t("update_failed").format(error=r))
+            return
+        if r is None:
+            self._about_row.set_desc(t("update_latest") if is_frozen() else t("update_dev"))
+            return
+        self._about_row.set_desc(t("update_found").format(version=r.version))
+        box = MessageBox(t("update_found").format(version=r.version), r.notes_markdown[:2000], self)
+        box.yesButton.setText(t("btn_update_now"))
+        if not box.exec():
+            return
+        self._update_btn.setEnabled(False)
+        self._about_row.set_desc(t("update_downloading"))
+
+        def run():
+            try:
+                updater.download_and_apply(r)
+            except Exception as e:
+                self._update_result.emit(e)
+
+        threading.Thread(target=run, daemon=True).start()
+
     def _show_changelog(self):
         from dialogs import _load_latest_changelog
 
@@ -1064,8 +1400,17 @@ class ControlPanel(FluentWindow):
     def _refresh_cache(self):
         self._storage_row.set_desc(t("scanning"))
 
+        settings = dict(self._current_settings)
+        settings["asr_engine"] = self._engine()
+        settings["funasr_model"] = self._selected_funasr_model()
+        settings["whisper_model_size"] = self._selected_whisper_model()
+        settings["hub"] = self._hub_combo.currentData()
+
         def _scan():
-            self._cache_result.emit([(n, str(p), dir_size(p)) for n, p in get_cache_entries()])
+            entries = scan_storage(settings)
+            for e in entries:
+                e["size"] = dir_size(e["path"])
+            self._cache_result.emit(entries)
 
         threading.Thread(target=_scan, daemon=True).start()
 
@@ -1075,19 +1420,54 @@ class ControlPanel(FluentWindow):
             if w:
                 w.deleteLater()
         self._cache_entries = results
-        total = sum(size for _, _, size in results)
-        for name, _, size in results:
-            self._cache_lay.addWidget(Row(name, None, muted(CaptionLabel(format_size(size)))))
+        total = sum(e["size"] for e in results)
+        hubs = {"ms": "ModelScope", "hf": "HuggingFace", "local": t("storage_local"), "torch": "Torch Hub"}
+        for e in results:
+            desc = hubs.get(e["hub"], e["hub"])
+            if e["duplicate"]:
+                desc = f"{desc}  {t('storage_duplicate')}"
+            row = Row(e["name"], desc, muted(CaptionLabel(format_size(e["size"]))))
+            if e["in_use"]:
+                row.add(InfoBadge.success(t("badge_active")))
+            else:
+                b = TransparentToolButton(FIF.DELETE)
+                b.setToolTip(t("menu_delete"))
+                b.clicked.connect(lambda _=False, entry=e: self._delete_entry(entry))
+                row.add(b)
+            self._cache_lay.addWidget(row)
+        self._dedupe_btn.setVisible(any(e["duplicate"] for e in results))
         self._storage_row.set_desc(
             t("cache_total").format(size=format_size(total), count=len(results)) if results else t("no_cached_models")
         )
+
+    def _confirm_delete(self, entries) -> bool:
+        size = format_size(sum(e["size"] for e in entries))
+        names = "\n".join(f"{e['name']} ({e['hub']})" for e in entries)
+        box = MessageBox(t("dialog_delete_model_title"), f"{names}\n\n{size}", self)
+        return bool(box.exec())
+
+    def _delete_entries(self, entries):
+        if not entries or not self._confirm_delete(entries):
+            return
+        for e in entries:
+            try:
+                delete_storage_entry(e)
+            except Exception as ex:
+                log.error(f"Failed to delete {e['path']}: {ex}")
+        self._refresh_cache()
+
+    def _delete_entry(self, entry):
+        self._delete_entries([entry])
+
+    def _remove_duplicates(self):
+        self._delete_entries([e for e in self._cache_entries if e["duplicate"] and not e["in_use"]])
 
     def _delete_all_and_exit(self):
         if not self._cache_entries:
             return
         import shutil
 
-        total = sum(s for _, _, s in self._cache_entries)
+        total = sum(e["size"] for e in self._cache_entries)
         box = MessageBox(
             t("dialog_delete_title"),
             t("dialog_delete_msg").format(count=len(self._cache_entries), size=format_size(total)),
@@ -1095,7 +1475,8 @@ class ControlPanel(FluentWindow):
         )
         if not box.exec():
             return
-        for _, path, _ in self._cache_entries:
+        for e in self._cache_entries:
+            path = e["path"]
             try:
                 shutil.rmtree(path)
                 log.info(f"Deleted: {path}")
@@ -1137,6 +1518,11 @@ class ControlPanel(FluentWindow):
             s["system_prompt"] = prompt
         s["timeout"] = self._timeout_spin.value()
         s["subtitle_stability"] = self._stability.currentData() or "realtime"
+        s["anki_url"] = self._anki_url.text().strip()
+        s["anki_deck"] = self._anki_deck.text().strip()
+        s["anki_model"] = self._anki_model.text().strip()
+        s["anki_front"] = self._anki_front.text()
+        s["anki_back"] = self._anki_back.text()
         s["min_speech_duration"] = round(self._min_speech.value(), 2)
         s["max_speech_duration"] = round(self._max_speech.value(), 2)
         s["silence_mode"] = self._silence_mode.currentData() or "auto"

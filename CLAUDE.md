@@ -45,6 +45,11 @@ main.py (LiveTranslateApp)
   |-- dialogs.py           Setup wizard, model download/load dialogs, ModelEditDialog
   |-- benchmark.py         Translation benchmark (BENCH_SENTENCES, run_benchmark())
   |-- log_window.py        Real-time log viewer
+  |-- local_mt.py          One-click llama.cpp backend: resumable multi-source download, LocalServer
+  |-- fonts.py             Recommended CJK fonts (Noto Sans SC, LXGW WenKai), on-demand download to models/fonts
+  |-- anki.py              AnkiConnect client (add word/sentence cards from the overlay)
+  |-- updater.py           Velopack update check (no-op outside a Velopack install)
+  |-- paths.py             Frozen-install layout helpers (data dir survives updates)
 ```
 
 ### Threading / Process Model
@@ -117,6 +122,21 @@ Custom-painted frameless window (rounded background painted in `paintEvent` from
 - Menus are qfluentwidgets `RoundMenu`/`CheckableMenu` built with `_menu`/`_action`/`_submenu` helpers.
 - Thread-safe API (signals): `add_message`, `update_translation`, `update_streaming`, `update_monitor`, `update_stats`, `update_asr_device`, `clear`; plus `set_models`, `set_source_language`, `set_target_language`, `set_running`, `set_subtitle_checked`, `set_mode`, `apply_style`, `export_text(mode)`.
 - Position persistence: 500ms debounce on move/resize emits `position_changed`; main saves `overlay_x/y/w/h`.
+
+### Local Translation Models (local_mt.py)
+
+- Control panel General page "Local model" button opens `_LocalModelDialog`: picks a model from `local_mt.MODELS`, `install()` downloads llama.cpp (`vulkan` if a GPU is present, else `cpu`; GitHub with gh-proxy.com/ghproxy.net fallbacks) and the GGUF (ModelScope/hf-mirror/HF) into `models/llm/`, sha256-verified, then appends `local_mt.model_entry()` to `models`.
+- Local model entries carry `local: <model_id>` plus a per-model `system_prompt` (sent as user text via `no_system_role`) and sampling in `overrides`/`extra_body`. `ModelEditDialog` drops unknown keys, so `_edit_model` re-adds `local`/`system_prompt`.
+- `LiveTranslateApp._on_model_changed` starts `LocalServer` in a thread for local entries (free port, `/health` wait) and calls `_apply_model` with the runtime `api_base`; switching to a cloud model stops the server. `_model_gen` drops stale starts. The server is in a kill-on-close Job Object so it dies with the app.
+- `scan_storage` lists `models/llm/gguf/<id>` and `models/llm/bin` (kind `llm`).
+
+### Fonts
+
+Fonts are never bundled. Appearance page "Recommended fonts" downloads pinned (sha256) files via `local_mt.download` into `models/fonts/<id>/`; `fonts.register_installed()` runs at startup before any window. `ui_font` setting (empty = Segoe UI + Microsoft YaHei UI) is applied by `theme.apply_app_font(family, refresh)`, which sets the app font, qfluentwidgets `setFontFamilies`, and re-fonts live widgets whose families equal the previous UI chain (overlay/subtitle fonts are untouched).
+
+### Updates (updater.py)
+
+`main.py` calls `updater.bootstrap()` (freeze_support + Velopack hook) before `main()`. System page "Check for updates" runs `check_for_update()` in a thread; returns None in dev checkouts. Packaging lives in `packaging/` (PyInstaller onedir + `build_velopack.ps1`).
 
 ### Subtitle Stability (issue #54)
 

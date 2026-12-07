@@ -94,6 +94,9 @@ def resolve_mode(mode: str) -> str:
 
 def migrate_style(style: dict) -> dict:
     s = dict(style or {})
+    for k in ("original_font_family", "translation_font_family"):
+        if s.get(k) == "Microsoft YaHei":
+            s[k] = "Microsoft YaHei UI"
     if "scheme" in s:
         return s
     preset = s.get("preset", "default")
@@ -139,6 +142,57 @@ def overlay_tokens(style: dict) -> dict:
     base["ok_rgb"] = _rgb(base["ok"])
     base["warn_rgb"] = _rgb(base["warn"])
     return base
+
+
+def crisp(font):
+    """Full hinting snaps CJK stems to the pixel grid; default DirectWrite hinting looks blurry at 100% scale."""
+    from PySide6.QtGui import QFont
+
+    font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
+    return font
+
+
+def ui_font_families(family: str = "") -> list[str]:
+    from PySide6.QtGui import QFontDatabase
+
+    available = set(QFontDatabase.families())
+    chain = [family] if family else []
+    chain += ["Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"]
+    out = []
+    for f in chain:
+        if f and f in available and f not in out:
+            out.append(f)
+    return out
+
+
+def apply_app_font(family: str = "", refresh: bool = False):
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return
+    fams = ui_font_families(family)
+    font = QFont(app.font())
+    if fams:
+        font.setFamilies(fams)
+    font.setPointSize(9)
+    app.setFont(crisp(font))
+    try:
+        from qfluentwidgets import fontFamilies, setFontFamilies
+        from qfluentwidgets.common.style_sheet import updateStyleSheet
+    except ImportError:
+        return
+    old = fontFamilies()
+    if fams:
+        setFontFamilies(fams)
+    if refresh:
+        updateStyleSheet()
+        for w in app.allWidgets():
+            f = w.font()
+            if f.families() == old:
+                f.setFamilies(fams)
+                w.setFont(f)
 
 
 def apply_app_theme(settings: dict):
