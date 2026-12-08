@@ -3,7 +3,6 @@ import logging
 import re
 import sys
 import threading
-from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from model_manager import download_asr, download_silero
+from translator import THINKING_STYLES
 from i18n import t, get_lang
 from log_window import LogView
 from ui_kit import Row, combo, switch
@@ -45,9 +45,7 @@ _ERROR_DARK = QColor(255, 128, 118)
 
 
 def available_screen_height(widget: QWidget) -> int:
-    """Usable vertical space on the widget's screen, minus a margin for
-    the title bar and taskbar. Keeps windows fully on-screen at high DPI
-    scaling (issue #39: 150% on FHD leaves only ~688 logical px)."""
+    """Keeps windows on-screen at high DPI (issue #39: 150% on FHD leaves ~688 logical px)."""
     screen = widget.screen() or QApplication.primaryScreen()
     if screen is None:
         return 600
@@ -55,9 +53,7 @@ def available_screen_height(widget: QWidget) -> int:
 
 
 class _ContentSizedScrollArea(QScrollArea):
-    """QScrollArea whose sizeHint tracks the content, bypassing the
-    built-in 36x24 font-height cap, so windows open at their natural
-    size on large screens and only scroll when the screen is small."""
+    """sizeHint tracks the content instead of QScrollArea's 36x24 font-height cap."""
 
     def sizeHint(self) -> QSize:
         content = self.widget()
@@ -70,9 +66,6 @@ class _ContentSizedScrollArea(QScrollArea):
 
 
 def make_scroll_area(content: QWidget) -> QScrollArea:
-    """Wrap content in a borderless vertical scroll area whose sizeHint
-    tracks the content, so windows keep their natural size on large
-    screens but become scrollable instead of overflowing on small ones."""
     area = _ContentSizedScrollArea()
     area.setWidget(content)
     area.setWidgetResizable(True)
@@ -214,6 +207,7 @@ class _LiveLogDialog(QDialog):
         self._closing = False
         self._capturing = False
         self._orig_stderr = None
+        self._stderr_swapped = False
         self._error = None
         self._log_tall = False
         self._log_signal.connect(self._append_log)
@@ -267,6 +261,7 @@ class _LiveLogDialog(QDialog):
         logging.getLogger().addHandler(self._log_handler)
         if stderr:
             self._orig_stderr = sys.stderr
+            self._stderr_swapped = True
             sys.stderr = _StderrCapture(self._log_signal.emit, self._orig_stderr)
         self._capturing = True
 
@@ -275,9 +270,10 @@ class _LiveLogDialog(QDialog):
             return
         self._capturing = False
         logging.getLogger().removeHandler(self._log_handler)
-        if self._orig_stderr is not None:
+        if self._stderr_swapped:
             sys.stderr = self._orig_stderr
             self._orig_stderr = None
+            self._stderr_swapped = False
         self._bar.stop()
 
     def _mark_failed(self, message: str):
@@ -375,8 +371,12 @@ class SetupWizardDialog(_LiveLogDialog):
         )
         self._proxy_url = _line("http://127.0.0.1:7890")
         self._proxy_url.setEnabled(False)
-        self._root.addWidget(Row(t("row_proxy"), None, self._proxy_mode))
-        self._root.addWidget(Row(t("row_proxy_url"), None, self._proxy_url))
+        self._proxy_fold = _Fold(t("row_proxy"))
+        self._proxy_fold.body_lay.addWidget(Row(t("row_proxy"), None, self._proxy_mode))
+        self._proxy_fold.body_lay.addWidget(Row(t("row_proxy_url"), None, self._proxy_url))
+        self._proxy_fold.toggled.connect(lambda _o: QTimer.singleShot(0, self._fit_height))
+        self._proxy_fold.toggled.connect(lambda _o: self._reset_countdown())
+        self._root.addWidget(self._proxy_fold)
 
         self._root.addWidget(self._build_progress(""), 1)
 
@@ -396,6 +396,9 @@ class SetupWizardDialog(_LiveLogDialog):
         self._auto_timer.start()
         self._update_btn_countdown()
         self.resize(560, self.sizeHint().height())
+
+    def _fit_height(self):
+        self.resize(self.width(), min(self.sizeHint().height(), available_screen_height(self)))
 
     def _update_btn_countdown(self):
         self._download_btn.setText(f"{t('btn_start_download')} ({self._countdown}s)")
@@ -455,7 +458,7 @@ class SetupWizardDialog(_LiveLogDialog):
     def _download_worker(self, hub, proxy):
         try:
             download_silero(proxy=proxy)
-            download_asr("funasr", model_size="sensevoice-small", hub=hub, proxy=proxy)
+            download_asr("sherpa", model_size="sensevoice-int8", hub=hub, proxy=proxy)
         except Exception as e:
             self._error = str(e)
             log.error(f"Download failed: {e}", exc_info=True)
@@ -477,7 +480,9 @@ class SetupWizardDialog(_LiveLogDialog):
             {
                 "hub": hub,
                 "download_proxy": self._proxy,
-                "asr_engine": "funasr",
+                "asr_engine": "sherpa",
+                "sherpa_model": "sensevoice-int8",
+                "asr_device": "cpu",
                 "funasr_model": "sensevoice-small",
                 "vad_mode": "silero",
                 "vad_threshold": 0.3,
@@ -535,6 +540,14 @@ class ModelDownloadDialog(_LiveLogDialog):
                     "anime-whisper",
                 ):
                     download_asr(m["type"], hub=self._hub, proxy=self._proxy)
+                elif m["type"].startswith("sherpa:"):
+                    model_key = m["type"].split(":", 1)[1]
+                    download_asr(
+                        "sherpa",
+                        model_size=model_key,
+                        hub=self._hub,
+                        proxy=self._proxy,
+                    )
                 elif m["type"].startswith("funasr:"):
                     model_key = m["type"].split(":", 1)[1]
                     download_asr(
@@ -609,14 +622,7 @@ class ModelEditDialog(QDialog):
         self._streaming.setToolTip(t("streaming_hint"))
         self._json_response = switch()
         self._json_response.setToolTip(t("json_response_hint"))
-        self._thinking_style = combo(
-            [
-                (key, t(f"thinking_style_{key}"))
-                for key in ("auto", "deepseek", "qwen", "vllm", "openai", "off")
-            ],
-            "auto",
-            220,
-        )
+        self._thinking_style = combo([(key, t(f"thinking_style_{key}")) for key in THINKING_STYLES], "auto", 220)
         self._thinking_style.setMaximumWidth(300)
         self._thinking_style.setToolTip(t("thinking_style_hint"))
         self._no_system_role = switch()
@@ -659,16 +665,8 @@ class ModelEditDialog(QDialog):
             "presence_penalty": self._make_override_row(self._adv_presence_penalty),
             "seed": self._make_override_row(self._adv_seed),
         }
-        labels = {
-            "temperature": t("label_temperature"),
-            "top_p": t("label_top_p"),
-            "max_tokens": t("label_max_tokens"),
-            "frequency_penalty": t("label_frequency_penalty"),
-            "presence_penalty": t("label_presence_penalty"),
-            "seed": t("label_seed"),
-        }
         for key, (_cb, box, _widget) in self._adv_rows.items():
-            self._fold.body_lay.addWidget(Row(labels[key], None, box))
+            self._fold.body_lay.addWidget(Row(t(f"label_{key}"), None, box))
 
         self._adv_extra_body = PlainTextEdit()
         self._adv_extra_body.setPlaceholderText('{"thinking": {"type": "disabled"}}')
@@ -890,43 +888,118 @@ class ModelEditDialog(QDialog):
         return result
 
 
-_I18N_DIR = Path(__file__).parent / "i18n"
+class ChangelogDialog(QDialog):
+    """Version notes in a themed text view; shows ``limit`` versions with a link to the rest."""
+
+    def __init__(self, title, sections, parent=None, subtitle="", limit=4, yes_text="", cancel_text=""):
+        super().__init__(parent)
+        from qfluentwidgets import SubtitleLabel, TextBrowser
+
+        self.setWindowTitle(title)
+        self._sections = list(sections)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 16)
+        root.setSpacing(6)
+        root.addWidget(SubtitleLabel(title))
+        if subtitle:
+            cap = CaptionLabel(subtitle)
+            cap.setTextColor(QColor(96, 96, 96), QColor(170, 170, 170))
+            root.addWidget(cap)
+        self._view = TextBrowser()
+        self._view.setOpenLinks(False)
+        self._view.anchorClicked.connect(self._on_link)
+        self._view.setMinimumSize(560, 360)
+        root.addSpacing(6)
+        root.addWidget(self._view, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        if cancel_text:
+            cancel = PushButton(cancel_text)
+            cancel.clicked.connect(self.reject)
+            row.addWidget(cancel)
+        self.yes_button = PrimaryPushButton(yes_text or t("btn_close"))
+        self.yes_button.clicked.connect(self.accept)
+        row.addWidget(self.yes_button)
+        root.addSpacing(8)
+        root.addLayout(row)
+        self._render(limit)
+        self.resize(640, min(620, available_screen_height(self)))
+
+    def _render(self, limit):
+        from qfluentwidgets import isDarkTheme, themeColor
+
+        import changelog
+
+        shown = self._sections[:limit] if limit else self._sections
+        more = len(self._sections) - len(shown)
+        dim = "#9aa0a6" if isDarkTheme() else "#6b7280"
+        self._view.setHtml(
+            changelog.to_html(shown, themeColor().name(), dim, more, t("changelog_more").format(count=more))
+        )
+
+    def _on_link(self, url):
+        import changelog
+        from PySide6.QtGui import QDesktopServices
+
+        if url.toString() == changelog.MORE_HREF:
+            bar = self._view.verticalScrollBar()
+            pos = bar.value()
+            self._render(0)
+            bar.setValue(pos)
+        else:
+            QDesktopServices.openUrl(url)
 
 
-def _changelog_to_html(text: str) -> str:
-    """Convert CHANGELOG.md subset to HTML (headings, bold, lists)."""
-    lines = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("### "):
-            lines.append(f"<h3>{stripped[4:]}</h3>")
-        elif stripped.startswith("## "):
-            lines.append(f"<h2>{stripped[3:]}</h2>")
-        elif stripped.startswith("# "):
-            continue
-        elif stripped.startswith("- "):
-            item = stripped[2:]
-            item = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", item)
-            item = re.sub(r"`(.+?)`", r"<code>\1</code>", item)
-            lines.append(f"<li>{item}</li>")
-        elif stripped:
-            lines.append(f"<p>{stripped}</p>")
-    return "\n".join(lines)
+def show_whats_new(version):
+    import changelog
+
+    latest = changelog.load(get_lang())[:1]
+    if latest:
+        ChangelogDialog(t("whats_new_title").format(version=version), latest, None, "", 1).exec()
 
 
-def _load_latest_changelog() -> tuple[str, str]:
-    """Return (first_h2_title, html) for the latest changelog. Uses i18n lang."""
-    from i18n import get_lang
-    lang = get_lang()
-    path = _I18N_DIR / f"CHANGELOG_{lang}.md"
-    if not path.exists():
-        path = _I18N_DIR / "CHANGELOG_en.md"
-    if not path.exists():
-        return "", ""
-    text = path.read_text("utf-8")
-    m = re.search(r"^## (.+)$", text, re.MULTILINE)
-    if not m:
-        return "", ""
-    title = m.group(1).strip()
-    body = text[m.start():]
-    return title, _changelog_to_html(body)
+def show_changelog(parent=None, version=""):
+    import changelog
+
+    sub = t("changelog_current").format(version=version) if version else ""
+    ChangelogDialog(t("btn_changelog"), changelog.load(get_lang()), parent, sub).exec()
+
+
+class TranslationSetupDialog(QDialog):
+    """First-run choice: online API, a local model, or later. ``choice`` is "api", "local" or None."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from qfluentwidgets import SubtitleLabel
+
+        self.choice = None
+        self.setWindowTitle(t("window_setup"))
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 18)
+        root.setSpacing(10)
+        root.addWidget(SubtitleLabel(t("setup_tl_title")))
+        api = PrimaryPushButton(FIF.GLOBE, t("setup_tl_api_btn"))
+        local = PushButton(FIF.DOWNLOAD, t("setup_tl_local_btn"))
+        for button, key in ((api, "api"), (local, "local")):
+            button.clicked.connect(lambda _=False, k=key: self._pick(k))
+            root.addWidget(Row(t(f"setup_tl_{key}"), t(f"setup_tl_{key}_desc"), button))
+        later = PushButton(t("btn_later"))
+        later.clicked.connect(self.reject)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(later)
+        root.addSpacing(4)
+        root.addLayout(row)
+        self.setMinimumWidth(560)
+
+    def _pick(self, key):
+        self.choice = key
+        self.accept()
+
+
+DEEPSEEK_PRESET = {
+    "name": "DeepSeek",
+    "api_base": "https://api.deepseek.com/v1",
+    "api_key": "",
+    "model": "deepseek-flash",
+}

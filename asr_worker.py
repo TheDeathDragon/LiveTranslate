@@ -13,7 +13,18 @@ log = logging.getLogger("LiveTranslate.ASRWorker")
 def _setup_logging():
     if logging.getLogger().handlers:
         return
-    handler = logging.StreamHandler(sys.stdout)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    if sys.stdout is not None:
+        handler = logging.StreamHandler(sys.stdout)
+    else:
+        from logging.handlers import RotatingFileHandler
+        from paths import logs_dir
+
+        handler = RotatingFileHandler(logs_dir() / "asr_worker.log", maxBytes=1 << 20, backupCount=1, encoding="utf-8")
     handler.setFormatter(
         logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     )
@@ -64,7 +75,15 @@ def _load_engine(config: dict):
 
     parsed_device, device_index = _parse_device(device)
 
-    if engine_type == "funasr":
+    if engine_type == "sherpa":
+        from asr_sherpa import SherpaOnnxEngine
+
+        engine = SherpaOnnxEngine(
+            model_key=config.get("sherpa_model") or config.get("model_size"),
+            device=device,
+            language=language,
+        )
+    elif engine_type == "funasr":
         from asr_funasr import FunASREngine
 
         engine = FunASREngine(
@@ -111,6 +130,9 @@ def _transcribe(engine, payload: dict):
     signature = inspect.signature(engine.transcribe)
     if "word_timestamps" in signature.parameters:
         kwargs["word_timestamps"] = bool(payload.get("word_timestamps", False))
+    prompt = payload.get("prompt")
+    if prompt and "prompt" in signature.parameters:
+        kwargs["prompt"] = str(prompt)
     return engine.transcribe(audio, **kwargs)
 
 
@@ -132,6 +154,8 @@ def _cleanup_engine(engine):
 
 def worker_main(conn, config: dict):
     _setup_logging()
+    heavy = [m for m in ("torch", "PySide6", "funasr", "transformers") if m in sys.modules]
+    log.info(f"ASR worker preloaded modules: {heavy or 'none'}")
     engine = None
     try:
         log.info(
@@ -147,7 +171,7 @@ def worker_main(conn, config: dict):
                 {
                     "engine_type": config.get("engine_type"),
                     "display_name": config.get("display_name"),
-                    "device": config.get("device"),
+                    "device": getattr(engine, "effective_device", None) or config.get("device"),
                 },
             )
         )

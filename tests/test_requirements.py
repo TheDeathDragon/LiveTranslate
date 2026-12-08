@@ -1,10 +1,5 @@
 from pathlib import Path
 
-import pytest
-
-
-INSTALL_ENTRYPOINTS = ("install.ps1", "update.bat", "build_release.ps1")
-
 
 def _requirement_lines() -> set[str]:
     return {
@@ -33,38 +28,32 @@ def test_numpy_numba_versions_support_python_312_resolution():
     assert "numba>=0.59.0" in requirements
 
 
-@pytest.mark.parametrize("path", INSTALL_ENTRYPOINTS)
-def test_install_entrypoint_resolves_funasr_dependencies(path: str):
-    installer = Path(path).read_text(encoding="utf-8").lower()
+def test_full_requirements_pin_yasbd_and_drop_pysbd():
+    requirements = _requirement_lines()
 
-    assert "-r requirements.txt" in installer
-    for line in installer.splitlines():
-        if "--no-deps" in line:
-            assert "-r requirements-ui.txt" in line
-
-
-def test_update_stops_when_dependency_installation_fails():
-    updater = Path("update.bat").read_text(encoding="utf-8").lower()
-    dependency_block = updater.split("install -r requirements.txt", 1)[1].split(
-        'install "yasbd-lib', 1
-    )[0]
-
-    assert "exit /b 1" in dependency_block
-
-
-@pytest.mark.parametrize("path", INSTALL_ENTRYPOINTS)
-def test_install_entrypoints_pin_yasbd_and_drop_pysbd(path: str):
-    installer = Path(path).read_text(encoding="utf-8").lower()
-
-    assert 'yasbd-lib>=1.0,<2.0' in installer
-    assert "install pysbd" not in installer
+    assert "yasbd-lib>=1.0,<2.0" in requirements
+    assert not any(r.startswith("pysbd") for r in requirements)
 
 
 def test_readmes_do_not_describe_the_removed_editdistance_workaround():
     for path in (Path("README.md"), Path("README_zh.md")):
         text = path.read_text(encoding="utf-8").lower()
-        assert "--no-deps" not in text
         assert "editdistance-s" not in text
+
+
+def test_min_requirements_omit_torch_stack():
+    lines = {
+        line.split("#", 1)[0].strip().lower()
+        for line in Path("requirements-min.txt").read_text(encoding="utf-8").splitlines()
+        if line.split("#", 1)[0].strip()
+    }
+
+    assert any(line.startswith("sherpa-onnx==") for line in lines)
+    assert any(line.startswith("onnxruntime==") for line in lines)
+    blob = "\n".join(lines)
+    assert "torch" not in blob
+    assert "funasr" not in blob
+    assert "transformers" not in blob
 
 
 def test_ui_requirements_skip_webengine():

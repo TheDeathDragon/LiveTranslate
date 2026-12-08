@@ -235,14 +235,6 @@ def test_manifest_roundtrip(origin, tmp_path, monkeypatch):
     disk = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     assert disk["items"] == local_mt.installed()
 
-    local_mt.uninstall("demo")
-    assert [item["id"] for item in local_mt.installed()] == [local_mt.SERVER_ID]
-    assert not (root / "gguf" / "demo" / "m.gguf").exists()
-    disk = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-    assert disk["items"] == local_mt.installed()
-    with pytest.raises(KeyError):
-        local_mt.uninstall("demo")
-
 
 def test_rejects_zip_slip(tmp_path):
     archive = tmp_path / "bad.zip"
@@ -256,7 +248,7 @@ def test_rejects_zip_slip(tmp_path):
 
 
 def test_model_entry():
-    entry = local_mt.model_entry(local_mt.DEFAULT_MODEL_ID, "http://127.0.0.1:9/v1")
+    entry = local_mt.model_entry("hy-mt1.5-1.8b", "http://127.0.0.1:9/v1")
     assert entry == {
         "name": "Local HY-MT1.5 1.8B",
         "api_base": "http://127.0.0.1:9/v1",
@@ -282,6 +274,7 @@ def test_detect_variant_is_known():
 
 def test_local_server_start_stop_and_port(tmp_path, monkeypatch):
     monkeypatch.setattr(local_mt, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(local_mt, "logs_dir", lambda: tmp_path / "logs")
     script = tmp_path / "health.py"
     script.write_text(HEALTH_SCRIPT, encoding="utf-8")
     seen = {}
@@ -312,6 +305,7 @@ def test_local_server_start_stop_and_port(tmp_path, monkeypatch):
 
 def test_local_server_health_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(local_mt, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(local_mt, "logs_dir", lambda: tmp_path / "logs")
     server = local_mt.LocalServer()
     try:
         with pytest.raises(local_mt.ServerError):

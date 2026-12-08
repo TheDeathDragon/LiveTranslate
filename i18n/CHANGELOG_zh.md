@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2026-12-08
+- 全新界面: 设置窗口、悬浮窗和字幕设置改用 Fluent 风格, 支持浅色/深色主题、强调色和 11 套悬浮窗配色; 悬浮窗译文在上、原文在下, 新消息淡入, 滚动更顺滑
+- Windows 安装包: 双击 Setup.exe 即可安装, 无需 Python; 设置 > 系统里可检查更新并增量升级, 模型、设置和字幕记录在更新后保留
+- 首次启动更简单: 下载语音模型后可直接选择在线 API 或本地模型, 代理设置默认收起
+- 默认语音识别改为 sherpa-onnx SenseVoice: 不再依赖 PyTorch, 体积更小、启动更快、只用 CPU; 原 FunASR SenseVoice 用户自动迁移
+- 实时字幕更稳定: 增量识别采用 LocalAgreement, 前后两次识别一致的部分才上屏翻译, 减少反复改字; 说完的整句不再按逗号拆开翻译
+- 适配新版 API: DeepSeek 已停用 deepseek-chat / deepseek-reasoner, 旧配置自动改为 deepseek-flash 并关闭思考; OpenAI GPT-5 系列自动关闭推理, 改用 max_completion_tokens
+- 本地翻译模型: 一键下载 llama.cpp 和翻译模型, 免费离线翻译, 无需 API 密钥
+- OBS 浏览器源: 在 OBS 添加浏览器源即可显示实时字幕, 样式跟随字幕窗口设置
+- 稳定字幕模式 (#54): 只显示完整的最终译文, 不显示逐字刷新
+- Anki 制卡: 可从悬浮窗把单词或句子添加到 Anki
+- 高 DPI 适配: 字幕窗口在不同缩放比例的显示器之间移动时自动按新缩放重绘, 保持清晰
+- 卸载与清理: 安装版可在设置 > 系统一键卸载, 也可只删除模型释放空间; 界面改用系统字体, 不再额外下载字体
+
 ## 2026-08-17
 - 增量 ASR 的分句库从 PySBD 切换到 yasbd-lib (#37): API 兼容无行为变化, 新增韩语等 17 种语言的原生分句规则 (此前韩语回退英语规则), 长文本分割速度大幅提升
 - 修复 DeepSeek 默认开启思考模式导致翻译返回空、界面显示原文的问题 (#38): DeepSeek 需要 thinking.type=disabled 才能关闭思考, 此前发送的 enable_thinking=false 是 Qwen 风格参数对其无效; 模型编辑对话框新增「禁用思考」风格选择 (自动识别 / DeepSeek / 火山方舟 / GLM / Qwen / 百炼 / 硅基流动 / vLLM / SGLang 自部署 / OpenAI / Grok reasoning_effort / 不发送), 自动识别对 OpenAI 等会拒绝未知参数的官方端点不再乱发参数; 思考耗尽 token 返回空时输出诊断日志

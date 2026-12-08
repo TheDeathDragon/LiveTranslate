@@ -33,20 +33,20 @@ from qfluentwidgets import (
     SpinBox,
     StrongBodyLabel,
     SubtitleLabel,
-    TextBrowser,
     TextEdit,
     TransparentToolButton,
 )
 
-import fonts
 import theme
 from benchmark import run_benchmark
 from dialogs import ModelEditDialog, available_screen_height
 from model_manager import (
     DEFAULT_FUNASR_MODEL,
+    DEFAULT_SHERPA_MODEL,
     MODELS_DIR,
     _WHISPER_SIZES,
     dir_size,
+    engine_available,
     format_size,
     funasr_model_options,
     funasr_supports_padding,
@@ -55,15 +55,19 @@ from model_manager import (
     list_local_faster_whisper_models,
     migrate_funasr_settings,
     normalize_funasr_model_key,
+    normalize_sherpa_model_key,
     resolve_custom_whisper_model,
+    sherpa_model_options,
+    torch_available,
 )
 from i18n import LANGUAGES, get_lang, t
+from paths import app_version, settings_path, transcripts_dir, uninstaller
 from subtitle_settings import SubtitleSettingsWidget
 from ui_kit import Page, Row, SwatchRow, combo, muted, switch
 
 log = logging.getLogger("LiveTranslate.Panel")
 
-SETTINGS_FILE = Path(__file__).parent / "user_settings.json"
+SETTINGS_FILE = settings_path()
 
 PROMPT_KEYS = ["daily", "esports", "anime", "webid"]
 
@@ -256,8 +260,6 @@ class ControlPanel(FluentWindow):
     _cache_result = Signal(list)
     _anki_result = Signal(dict)
     _update_result = Signal(object)
-    _font_progress = Signal(str, int, int)
-    _font_done = Signal(str, str)
 
     def __init__(self, config, saved_settings=None):
         super().__init__()
@@ -278,8 +280,6 @@ class ControlPanel(FluentWindow):
         self._cache_result.connect(self._on_cache_result)
         self._anki_result.connect(self._on_anki_result)
         self._update_result.connect(self._on_update_result)
-        self._font_progress.connect(self._on_font_progress)
-        self._font_done.connect(self._on_font_done)
 
         self._pages = [
             (self._build_general(), FIF.HOME, t("nav_general"), NavigationItemPosition.TOP),
@@ -298,8 +298,6 @@ class ControlPanel(FluentWindow):
         self._update_scheme_rows()
         self._loading = False
 
-    # ---------- settings bootstrap ----------
-
     def _default_model(self):
         tc = self._config["translation"]
         return {"name": tc["model"], "api_base": tc["api_base"], "api_key": tc["api_key"], "model": tc["model"]}
@@ -316,8 +314,9 @@ class ControlPanel(FluentWindow):
             "silence_mode": "auto",
             "silence_duration": 0.8,
             "asr_language": cfg.get("language", "auto"),
-            "asr_engine": "funasr",
-            "asr_device": "cuda",
+            "asr_engine": "sherpa",
+            "sherpa_model": cfg.get("sherpa_model", DEFAULT_SHERPA_MODEL),
+            "asr_device": "cpu",
             "hub": "ms",
         }
         if "models" not in s:
@@ -325,12 +324,12 @@ class ControlPanel(FluentWindow):
             s["active_model"] = 0
         s.setdefault("funasr_model", cfg.get("funasr_model", DEFAULT_FUNASR_MODEL))
         s["funasr_model"] = normalize_funasr_model_key(s.get("funasr_model"))
+        s.setdefault("sherpa_model", cfg.get("sherpa_model", DEFAULT_SHERPA_MODEL))
+        s["sherpa_model"] = normalize_sherpa_model_key(s.get("sherpa_model"))
         s.setdefault("sensevoice_pad_seconds", cfg.get("sensevoice_pad_seconds", 0.5))
         s.setdefault("whisper_pad_seconds", cfg.get("whisper_pad_seconds", 0.5))
         s["style"] = theme.migrate_style(s.get("style") or {})
         return s
-
-    # ---------- General ----------
 
     def _build_general(self):
         s = self._current_settings
@@ -479,24 +478,38 @@ class ControlPanel(FluentWindow):
             self._current_settings["active_model"] = max(0, min(active - (active > row), len(models) - 1))
         self._models_changed()
 
-    # ---------- Recognition ----------
-
     def _build_asr(self):
         s = self._current_settings
         p = Page("asr", t("nav_asr"))
+        self._asr_page = p
         p.section(t("sec_engine"))
-        self._asr_engine = combo(
+        engines = []
+        if engine_available("sherpa"):
+            engines.append(("sherpa", f"Sherpa ({t('asr_lite')})"))
+        if engine_available("whisper"):
+            engines.append(("whisper", f"Whisper ({t('asr_accurate')})"))
+        if torch_available():
+            engines.extend(
+                [
+                    ("funasr", f"FunASR ({t('asr_fast')})"),
+                    ("anime-whisper", "Anime-Whisper"),
+                ]
+            )
+        engines.append(("remote-whisper", "Remote Whisper"))
+        self._asr_engine = combo(engines, s.get("asr_engine", "sherpa"), 240)
+        self._asr_engine.currentIndexChanged.connect(self._on_engine_changed)
+        self._row_engine = p.add(Row(t("row_engine"), None, self._asr_engine))
+
+        self._sherpa_model_combo = combo(
             [
-                ("whisper", f"Whisper ({t('asr_accurate')})"),
-                ("funasr", f"FunASR ({t('asr_fast')})"),
-                ("anime-whisper", "Anime-Whisper"),
-                ("remote-whisper", "Remote Whisper"),
+                (key, t("sherpa_sensevoice") if key == "sensevoice-int8" else t("sherpa_paraformer"))
+                for key, _name in sherpa_model_options()
             ],
-            s.get("asr_engine", "funasr"),
+            normalize_sherpa_model_key(s.get("sherpa_model")),
             240,
         )
-        self._asr_engine.currentIndexChanged.connect(self._on_engine_changed)
-        p.add(Row(t("row_engine"), None, self._asr_engine))
+        self._sherpa_model_combo.currentIndexChanged.connect(self._on_sherpa_model_changed)
+        self._row_sherpa = p.add(Row(t("row_funasr_model"), None, self._sherpa_model_combo))
 
         self._funasr_model_combo = combo(list(funasr_model_options()), normalize_funasr_model_key(s.get("funasr_model")), 240)
         self._funasr_model_combo.currentIndexChanged.connect(self._on_funasr_model_changed)
@@ -526,13 +539,27 @@ class ControlPanel(FluentWindow):
         self._remote_url_edit.editingFinished.connect(self._auto_save)
         self._row_remote = p.add(Row(t("row_remote_url"), None, self._remote_url_edit))
 
-        devices = ["cuda", "cpu"]
-        try:
-            import torch
+        devices = ["cpu"]
+        if torch_available():
+            try:
+                import torch
 
-            n = torch.cuda.device_count()
-            if n:
-                devices = [f"cuda:{i} ({torch.cuda.get_device_name(i)})" for i in range(n)] + ["cpu"]
+                n = torch.cuda.device_count()
+                if n:
+                    devices = [f"cuda:{i} ({torch.cuda.get_device_name(i)})" for i in range(n)] + ["cpu"]
+                else:
+                    devices = ["cuda", "cpu"]
+            except Exception:
+                devices = ["cuda", "cpu"]
+        else:
+            devices = ["cpu"]
+        try:
+            from asr_sherpa import available_providers
+
+            for name in available_providers():
+                if name == "cpu" or any(item == name or item.startswith(name + ":") for item in devices):
+                    continue
+                devices.insert(0, name)
         except Exception:
             pass
         self._asr_device = ComboBox()
@@ -547,23 +574,16 @@ class ControlPanel(FluentWindow):
         p.add(Row(t("row_device"), None, self._asr_device))
 
         p.section(t("sec_audio"))
-        outs, ins = [], []
-        try:
-            from audio_capture import list_input_devices, list_output_devices
-
-            outs, ins = list_output_devices(), list_input_devices()
-        except Exception:
-            pass
-        self._audio_device = combo(
-            [("__disabled__", t("audio_disabled")), ("", t("system_default"))] + [(n, n) for n in outs], None, 260
-        )
+        self._devices_loaded = False
+        self._audio_device = combo([], None, 260)
+        self._mic_device = combo([], None, 260)
         saved_audio = s.get("audio_device")
-        self._select_data(self._audio_device, "__disabled__" if saved_audio == "__disabled__" else (saved_audio or ""))
+        saved_mic = s.get("mic_device")
+        self._fill_device_combos(
+            [], [], saved_audio or "", "__default__" if saved_mic in ("__default__", "default") else (saved_mic or "")
+        )
         self._audio_device.currentIndexChanged.connect(self._auto_save)
         p.add(Row(t("row_audio_out"), None, self._audio_device))
-        self._mic_device = combo([("", t("mic_disabled")), ("__default__", t("system_default"))] + [(n, n) for n in ins], None, 260)
-        saved_mic = s.get("mic_device")
-        self._select_data(self._mic_device, "__default__" if saved_mic in ("__default__", "default") else (saved_mic or ""))
         self._mic_device.currentIndexChanged.connect(self._auto_save)
         p.add(Row(t("row_mic"), None, self._mic_device))
 
@@ -576,11 +596,11 @@ class ControlPanel(FluentWindow):
         p.add(Row(t("row_vad_mode"), None, self._vad_mode))
 
         vad_pct = int(round(s.get("vad_threshold", 0.5) * 100))
-        self._vad_threshold_slider, self._vad_threshold_label, box = self._slider(0, 100, vad_pct, lambda v: f"{v}%")
+        self._vad_threshold_slider, _, box = self._slider(0, 100, vad_pct, lambda v: f"{v}%")
         self._vad_threshold_slider.valueChanged.connect(self._on_threshold_changed)
         self._row_vad_thr = p.add(Row(t("row_threshold"), t("desc_threshold"), box))
         energy_pm = int(round(s.get("energy_threshold", 0.03) * 1000))
-        self._energy_slider, self._energy_label, box = self._slider(1, 100, energy_pm, lambda v: f"{v / 10:.1f}%")
+        self._energy_slider, _, box = self._slider(1, 100, energy_pm, lambda v: f"{v / 10:.1f}%")
         self._energy_slider.valueChanged.connect(self._on_energy_changed)
         self._row_energy_thr = p.add(Row(t("row_threshold"), t("desc_threshold"), box))
 
@@ -601,7 +621,16 @@ class ControlPanel(FluentWindow):
         p.add(Row(t("row_incremental"), t("desc_incremental"), self._incremental_asr_cb))
         self._interim_interval_spin = self._dspin(1.0, 10.0, 0.5, s.get("interim_interval", 2.0))
         self._row_interim = p.add(Row(t("row_interim"), None, self._interim_interval_spin))
-        self._row_interim.setVisible(bool(s.get("incremental_asr", False)))
+        self._stabilization = combo(
+            [("agreement", t("stab_agreement")), ("legacy", t("stab_legacy"))],
+            s.get("asr_stabilization", "agreement"),
+            160,
+        )
+        self._stabilization.currentIndexChanged.connect(self._auto_save)
+        self._row_stabilization = p.add(Row(t("row_stabilization"), None, self._stabilization))
+        incremental_on = bool(s.get("incremental_asr", False))
+        self._row_interim.setVisible(incremental_on)
+        self._row_stabilization.setVisible(incremental_on)
         return p
 
     def _pad_spin(self, value, off_key):
@@ -625,7 +654,7 @@ class ControlPanel(FluentWindow):
         sp.setDecimals(2)
         sp.setValue(float(value))
         sp.setSuffix(" s")
-        sp.valueChanged.connect(self._on_timing_changed)
+        sp.valueChanged.connect(self._auto_save)
         return sp
 
     def _slider(self, lo, hi, value, fmt):
@@ -646,6 +675,35 @@ class ControlPanel(FluentWindow):
         h.addWidget(lab)
         return sl, lab, box
 
+    def _fill_device_combos(self, outs, ins, audio_sel, mic_sel):
+        groups = (
+            (self._audio_device, [("__disabled__", t("audio_disabled")), ("", t("system_default"))], outs, audio_sel),
+            (self._mic_device, [("", t("mic_disabled")), ("__default__", t("system_default"))], ins, mic_sel),
+        )
+        for c, base, names, sel in groups:
+            items = base + [(n, n) for n in names]
+            if sel and all(sel != d for d, _ in items):
+                items.append((sel, sel))
+            c.blockSignals(True)
+            c.clear()
+            for data, text in items:
+                c.addItem(text, userData=data)
+            self._select_data(c, sel)
+            c.blockSignals(False)
+
+    def _load_devices(self):
+        if self._devices_loaded:
+            return
+        self._devices_loaded = True
+        outs, ins = [], []
+        try:
+            from audio_capture import list_input_devices, list_output_devices
+
+            outs, ins = list_output_devices(), list_input_devices()
+        except Exception:
+            pass
+        self._fill_device_combos(outs, ins, self._audio_device.currentData() or "", self._mic_device.currentData() or "")
+
     @staticmethod
     def _select_data(c, data):
         i = c.findData(data)
@@ -658,14 +716,30 @@ class ControlPanel(FluentWindow):
         self._update_engine_rows()
         self._auto_save()
 
+    def _sync_torch_engines(self):
+        missing = not torch_available()
+        self._row_engine.set_desc(t("desc_engine_needs_torch") if missing else "")
+        if not engine_available(self._current_settings.get("asr_engine")):
+            self._current_settings["asr_engine"] = self._engine()
+
     def _update_engine_rows(self):
+        self._sync_torch_engines()
         e = self._engine()
+        self._row_sherpa.setVisible(e == "sherpa")
         self._row_funasr.setVisible(e == "funasr")
         self._row_whisper.setVisible(e == "whisper")
         self._row_whisper_pad.setVisible(e == "whisper")
         self._row_sv_pad.setVisible(e == "funasr" and funasr_supports_padding(self._selected_funasr_model()))
         self._row_remote.setVisible(e == "remote-whisper")
         self._update_whisper_size_label()
+
+    def _selected_sherpa_model(self) -> str:
+        v = self._sherpa_model_combo.currentData()
+        return normalize_sherpa_model_key(str(v) if v else None)
+
+    def _on_sherpa_model_changed(self):
+        self._current_settings["sherpa_model"] = self._selected_sherpa_model()
+        self._auto_save()
 
     def _selected_funasr_model(self) -> str:
         v = self._funasr_model_combo.currentData()
@@ -762,23 +836,12 @@ class ControlPanel(FluentWindow):
 
     def _on_silence_mode_changed(self):
         self._silence_duration.setEnabled(self._silence_mode.currentData() == "fixed")
-        self._on_timing_changed()
+        self._auto_save()
 
     def _on_incremental_changed(self, checked):
         self._row_interim.setVisible(checked)
-        self._on_timing_changed()
-
-    def _on_timing_changed(self, *_):
-        s = self._current_settings
-        s["min_speech_duration"] = round(self._min_speech.value(), 2)
-        s["max_speech_duration"] = round(self._max_speech.value(), 2)
-        s["silence_mode"] = self._silence_mode.currentData() or "auto"
-        s["silence_duration"] = round(self._silence_duration.value(), 2)
-        s["incremental_asr"] = self._incremental_asr_cb.isChecked()
-        s["interim_interval"] = round(self._interim_interval_spin.value(), 2)
+        self._row_stabilization.setVisible(checked)
         self._auto_save()
-
-    # ---------- Translation ----------
 
     def _build_translation(self):
         from translator import DEFAULT_PROMPT, PROMPT_PRESETS
@@ -862,8 +925,6 @@ class ControlPanel(FluentWindow):
         _save_settings(self._current_settings)
         log.info("System prompt updated")
 
-    # ---------- Appearance ----------
-
     def _build_appearance(self):
         from subtitle_overlay import DEFAULT_STYLE
 
@@ -934,13 +995,6 @@ class ControlPanel(FluentWindow):
             self._color_btns[key] = btn
             self._custom_rows.append(p.add(Row(t(label), None, btn)))
 
-        p.section(t("sec_fonts"))
-        self._font_rows = {}
-        for fid in fonts.FONTS:
-            row = p.add(Row(t(f"font_{fid}"), None))
-            self._font_rows[fid] = row
-            self._sync_font_row(fid)
-
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 14, 0, 0)
         reset = PushButton(FIF.CANCEL, t("btn_reset_style"))
@@ -959,14 +1013,8 @@ class ControlPanel(FluentWindow):
         self._ui_font.blockSignals(True)
         self._ui_font.clear()
         self._ui_font.addItem(t("ui_font_default"), userData="")
-        extra = []
-        for k in fonts.installed():
-            fam = fonts.FONTS[k]["family"]
-            extra.append(fam)
-            self._ui_font.addItem(t(f"font_{k}"), userData=fam)
         for fam in _font_families():
-            if fam not in extra:
-                self._ui_font.addItem(fam, userData=fam)
+            self._ui_font.addItem(fam, userData=fam)
         i = self._ui_font.findData(current)
         self._ui_font.setCurrentIndex(i if i >= 0 else 0)
         self._ui_font.blockSignals(False)
@@ -976,67 +1024,6 @@ class ControlPanel(FluentWindow):
         self._current_settings["ui_font"] = fam
         theme.apply_app_font(fam, refresh=True)
         self._auto_save()
-
-    def _sync_font_row(self, fid):
-        row = self._font_rows[fid]
-        while row._h.count() > 1:
-            w = row._h.takeAt(1).widget()
-            if w:
-                w.deleteLater()
-        size = f"{fonts.total_size(fid) / 1024 ** 2:.0f} MB"
-        if fonts.is_installed(fid):
-            row.set_desc(f"{t(f'font_style_{fid}')}  {size}  {t('local_installed')}")
-            b = TransparentToolButton(FIF.DELETE)
-            b.setToolTip(t("btn_delete"))
-            b.clicked.connect(lambda _=False, f=fid: self._delete_font(f))
-        else:
-            row.set_desc(f"{t(f'font_style_{fid}')}  {size}")
-            b = PushButton(FIF.DOWNLOAD, t("btn_download"))
-            b.clicked.connect(lambda _=False, f=fid: self._download_font(f))
-        row.add(b)
-
-    def _download_font(self, fid):
-        row = self._font_rows[fid]
-        for i in range(1, row._h.count()):
-            w = row._h.itemAt(i).widget()
-            if w:
-                w.setEnabled(False)
-        row.set_desc(t("local_downloading"))
-
-        def run():
-            try:
-                fonts.install(fid, progress=lambda d, n: self._font_progress.emit(fid, d, n))
-                self._font_done.emit(fid, "")
-            except Exception as e:
-                self._font_done.emit(fid, str(e) or type(e).__name__)
-
-        threading.Thread(target=run, daemon=True).start()
-
-    def _on_font_progress(self, fid, done, total):
-        self._font_rows[fid].set_desc(f"{done / 1024 ** 2:.0f} / {total / 1024 ** 2:.0f} MB")
-
-    def _on_font_done(self, fid, error):
-        self._sync_font_row(fid)
-        if error:
-            self._font_rows[fid].set_desc(t("local_failed").format(error=error))
-            return
-        fonts.register(fid)
-        fam = fonts.FONTS[fid]["family"]
-        self._fill_ui_fonts(self._current_settings.get("ui_font", ""))
-        for c in (self._trans_font_combo, self._orig_font_combo):
-            if c.findText(fam) < 0:
-                c.blockSignals(True)
-                c.insertItem(0, fam)
-                c.blockSignals(False)
-
-    def _delete_font(self, fid):
-        fam = fonts.FONTS[fid]["family"]
-        if self._current_settings.get("ui_font") == fam:
-            self._fill_ui_fonts("")
-            self._on_ui_font_changed()
-        fonts.uninstall(fid)
-        self._sync_font_row(fid)
-        self._font_rows[fid].set_desc(t("hint_restart"))
 
     def _font_pair(self, fams, family, size):
         c = ComboBox()
@@ -1124,8 +1111,6 @@ class ControlPanel(FluentWindow):
         self._update_scheme_rows()
         self._on_style_value_changed()
 
-    # ---------- Subtitle window ----------
-
     def _build_subtitle(self):
         p = Page("subtitle", t("nav_subtitle"))
         self._subtitle_widget = SubtitleSettingsWidget(self._current_settings.get("subtitle_mode") or {})
@@ -1146,8 +1131,6 @@ class ControlPanel(FluentWindow):
         widget = getattr(self, "_subtitle_widget", None)
         if widget is not None:
             widget.set_obs_status(status, url, port)
-
-    # ---------- Tools ----------
 
     def _build_tools(self):
         p = Page("tools", t("nav_tools"))
@@ -1259,8 +1242,6 @@ class ControlPanel(FluentWindow):
         else:
             self._bench_output.append(text)
 
-    # ---------- System ----------
-
     def _build_system(self):
         s = self._current_settings
         p = Page("system", t("nav_system"))
@@ -1313,9 +1294,15 @@ class ControlPanel(FluentWindow):
         cl.clicked.connect(self._show_changelog)
         self._update_btn = PushButton(FIF.SYNC, t("btn_check_update"))
         self._update_btn.clicked.connect(self._check_update)
-        self._about_row = Row("LiveTranslate", None, self._update_btn)
+        version = app_version()
+        self._about_desc = t("changelog_current").format(version=version) if version else None
+        self._about_row = Row("LiveTranslate", self._about_desc, self._update_btn)
         self._about_row.add(cl)
         p.add(self._about_row)
+        if uninstaller():
+            un = PushButton(FIF.DELETE, t("btn_uninstall"))
+            un.clicked.connect(self._uninstall)
+            self._about_row.add(un)
         self._system_page = p
         return p
 
@@ -1334,9 +1321,7 @@ class ControlPanel(FluentWindow):
         self._row_ui_lang.set_desc(t("hint_restart"))
 
     def _open_transcripts_folder(self):
-        d = Path(__file__).parent / "transcripts"
-        d.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(d))
+        os.startfile(str(transcripts_dir()))
 
     def _check_update(self):
         self._update_btn.setEnabled(False)
@@ -1364,9 +1349,17 @@ class ControlPanel(FluentWindow):
             self._about_row.set_desc(t("update_latest") if is_frozen() else t("update_dev"))
             return
         self._about_row.set_desc(t("update_found").format(version=r.version))
-        box = MessageBox(t("update_found").format(version=r.version), r.notes_markdown[:2000], self)
-        box.yesButton.setText(t("btn_update_now"))
+        import changelog
+        from dialogs import ChangelogDialog
+
+        notes = changelog.parse(changelog.notes_for_lang(r.notes_markdown, get_lang()))
+        sub = t("changelog_current").format(version=app_version()) if app_version() else ""
+        box = ChangelogDialog(
+            t("update_found").format(version=r.version), notes, self, sub, 0,
+            t("btn_update_now"), t("btn_update_later"),
+        )
         if not box.exec():
+            self._about_row.set_desc(self._about_desc)
             return
         self._update_btn.setEnabled(False)
         self._about_row.set_desc(t("update_downloading"))
@@ -1380,22 +1373,43 @@ class ControlPanel(FluentWindow):
         threading.Thread(target=run, daemon=True).start()
 
     def _show_changelog(self):
-        from dialogs import _load_latest_changelog
+        from dialogs import show_changelog
 
-        _, html = _load_latest_changelog()
-        box = MessageBox(t("btn_changelog"), "", self)
-        box.contentLabel.hide()
-        view = TextBrowser()
-        view.setOpenExternalLinks(True)
-        view.setHtml(html)
-        view.setMinimumSize(560, 380)
-        box.textLayout.addWidget(view)
-        box.cancelButton.hide()
-        box.exec()
+        show_changelog(self, app_version())
+
+    def _uninstall(self):
+        import subprocess
+
+        box = MessageBox(
+            t("dialog_uninstall_title"), t("dialog_uninstall_msg").format(path=transcripts_dir()), self
+        )
+        box.yesButton.setText(t("btn_uninstall"))
+        if not box.exec():
+            return
+        exe = uninstaller()
+        try:
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            subprocess.Popen([str(exe), "uninstall"], cwd=str(exe.parent.parent), creationflags=flags, close_fds=True)
+        except Exception as e:
+            log.error(f"Uninstall failed to start: {e}")
+            self._about_row.set_desc(t("uninstall_failed").format(error=e))
+            return
+        log.info("Uninstaller started, quitting")
+        QApplication.instance().quit()
+
+    def install_local_model(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.switchTo(self._pages[0][0])
+        QTimer.singleShot(200, self._install_local_model)
 
     def _on_page_changed(self, *_):
-        if self.stackedWidget.currentWidget() is self._system_page:
+        page = self.stackedWidget.currentWidget()
+        if page is self._system_page:
             self._refresh_cache()
+        elif page is self._asr_page:
+            self._load_devices()
 
     def _refresh_cache(self):
         self._storage_row.set_desc(t("scanning"))
@@ -1421,7 +1435,14 @@ class ControlPanel(FluentWindow):
                 w.deleteLater()
         self._cache_entries = results
         total = sum(e["size"] for e in results)
-        hubs = {"ms": "ModelScope", "hf": "HuggingFace", "local": t("storage_local"), "torch": "Torch Hub"}
+        hubs = {
+            "ms": "ModelScope",
+            "hf": "HuggingFace",
+            "github": "GitHub",
+            "onnx": "ONNX",
+            "local": t("storage_local"),
+            "torch": "Torch Hub",
+        }
         for e in results:
             desc = hubs.get(e["hub"], e["hub"])
             if e["duplicate"]:
@@ -1432,7 +1453,7 @@ class ControlPanel(FluentWindow):
             else:
                 b = TransparentToolButton(FIF.DELETE)
                 b.setToolTip(t("menu_delete"))
-                b.clicked.connect(lambda _=False, entry=e: self._delete_entry(entry))
+                b.clicked.connect(lambda _=False, entry=e: self._delete_entries([entry]))
                 row.add(b)
             self._cache_lay.addWidget(row)
         self._dedupe_btn.setVisible(any(e["duplicate"] for e in results))
@@ -1456,17 +1477,12 @@ class ControlPanel(FluentWindow):
                 log.error(f"Failed to delete {e['path']}: {ex}")
         self._refresh_cache()
 
-    def _delete_entry(self, entry):
-        self._delete_entries([entry])
-
     def _remove_duplicates(self):
         self._delete_entries([e for e in self._cache_entries if e["duplicate"] and not e["in_use"]])
 
     def _delete_all_and_exit(self):
         if not self._cache_entries:
             return
-        import shutil
-
         total = sum(e["size"] for e in self._cache_entries)
         box = MessageBox(
             t("dialog_delete_title"),
@@ -1476,15 +1492,11 @@ class ControlPanel(FluentWindow):
         if not box.exec():
             return
         for e in self._cache_entries:
-            path = e["path"]
             try:
-                shutil.rmtree(path)
-                log.info(f"Deleted: {path}")
-            except Exception as e:
-                log.error(f"Failed to delete {path}: {e}")
+                delete_storage_entry(e)
+            except Exception as ex:
+                log.error(f"Failed to delete {e['path']}: {ex}")
         QApplication.instance().quit()
-
-    # ---------- persistence ----------
 
     def _auto_save(self, *_):
         if not self._loading:
@@ -1500,6 +1512,7 @@ class ControlPanel(FluentWindow):
         s["target_language"] = self._target_lang.currentData() or s.get("target_language", "zh")
         s["asr_engine"] = self._engine()
         s["funasr_model"] = self._selected_funasr_model()
+        s["sherpa_model"] = self._selected_sherpa_model()
         url = self._remote_url_edit.text().strip()
         if url:
             s["remote_asr_url"] = url
@@ -1529,6 +1542,7 @@ class ControlPanel(FluentWindow):
         s["silence_duration"] = round(self._silence_duration.value(), 2)
         s["incremental_asr"] = self._incremental_asr_cb.isChecked()
         s["interim_interval"] = round(self._interim_interval_spin.value(), 2)
+        s["asr_stabilization"] = self._stabilization.currentData() or "agreement"
         s["auto_save_transcript"] = self._auto_save_transcript_cb.isChecked()
         s["theme_mode"] = self._theme_mode.currentData()
         s["style"] = self._collect_style()

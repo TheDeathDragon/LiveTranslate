@@ -8,25 +8,16 @@ log = logging.getLogger("LiveTranslate.ASR.Remote")
 
 
 class RemoteASREngine:
-    """Speech-to-text via remote faster-whisper server.
-
-    Sends raw PCM audio to the server, receives transcription back.
-    Implements the same interface as ASREngine for drop-in replacement.
-    """
+    """In-process client for asr_server.py that mimics the ASRClient surface."""
 
     def __init__(self, server_url="http://127.0.0.1:8765", timeout=30.0):
         self._url = server_url.rstrip("/") + "/transcribe"
         self._health_url = server_url.rstrip("/") + "/health"
-        # trust_env=False bypasses the system / HTTP(S)_PROXY: the URL points
-        # straight at a LAN/localhost server, and routing localhost through a proxy
-        # returns a non-JSON error page instead of connecting. Bound the connect
-        # phase so an unreachable host fails fast rather than blocking the load dialog.
+        # no proxy: a proxied LAN/localhost URL returns an error page instead of JSON
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=5.0), trust_env=False
         )
         self.language = None
-
-        # Verify the server is reachable and speaks our protocol.
         try:
             r = self._client.get(self._health_url)
             r.raise_for_status()
@@ -38,19 +29,13 @@ class RemoteASREngine:
             ) from e
         log.info(f"Connected to remote ASR server: {info}")
 
-    # --- ASRClient-compatible shim ----------------------------------------
-    # The pipeline drives the active ASR backend through the ASRClient interface
-    # (a worker-process proxy). RemoteASREngine runs in-process, so it presents the
-    # same surface to slot into _switch_asr_engine / _run_asr / _mem_snapshot etc.
-
     @property
     def status(self) -> str:
         return "ready"
 
     @property
     def pid(self):
-        # No worker process; a None pid makes the memory monitor and worker-recycle
-        # logic skip this engine.
+        # None makes the memory monitor and worker recycling skip this engine
         return None
 
     def shutdown(self):
@@ -67,11 +52,6 @@ class RemoteASREngine:
         self.language = language if language != "auto" else None
         log.info(f"Remote ASR language: {old} -> {self.language}")
 
-    def to_device(self, device: str):
-        # Remote server handles device management
-        log.info(f"Remote ASR ignores device change (server-side): {device}")
-        return True
-
     def unload(self):
         self._client.close()
         log.info("Remote ASR connection closed")
@@ -79,11 +59,10 @@ class RemoteASREngine:
     def transcribe(
         self, audio: np.ndarray, word_timestamps: bool = False, **kwargs
     ) -> dict | None:
-        """Send audio to remote server and return transcription."""
         if audio.dtype != np.float32:
             audio = audio.astype(np.float32)
 
-        # Build request: [lang_len: uint32][language: bytes][audio: float32 bytes]
+        # wire format: [uint32 lang_len][lang utf-8][float32 PCM]
         lang_str = (self.language or "").encode("utf-8")
         header = struct.pack("<I", len(lang_str)) + lang_str
         payload = header + audio.tobytes()

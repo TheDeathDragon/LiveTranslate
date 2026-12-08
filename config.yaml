@@ -1,4 +1,4 @@
-# LiveTrans Configuration
+# LiveTranslate defaults. Settings saved from the UI (user_settings.json) take priority.
 
 audio:
   # WASAPI loopback device name (null = default output device)
@@ -9,14 +9,16 @@ audio:
   chunk_duration: 0.032
 
 asr:
-  # ASR engine: whisper, funasr, anime-whisper
-  asr_engine: "funasr"
+  # ASR engine: sherpa, whisper, funasr, anime-whisper
+  asr_engine: "sherpa"
+  # sherpa-onnx model: sensevoice-int8, paraformer-zh-int8
+  sherpa_model: "sensevoice-int8"
   # Model size: tiny, base, small, medium, large-v3
   model_size: "medium"
   # FunASR model: sensevoice-small, funasr-nano-2512, funasr-mlt-nano-2512
   funasr_model: "sensevoice-small"
-  # Device: cuda or cpu
-  device: "cuda"
+  # Device: cpu, cuda, or directml. Sherpa uses CPU unless the wheel provides the provider.
+  device: "cpu"
   # Compute type: float16, int8_float16, int8
   compute_type: "float16"
   # Language: auto, en, ja, zh, ko, etc.
@@ -34,9 +36,9 @@ asr:
 
 translation:
   # OpenAI-compatible API settings
-  api_base: "http://127.0.0.1:1234/v1"
-  api_key: "sk-lm-tHzDfNGm:dgxlip7eebn3HIMxivqN"
-  model: "hunyuan-mt-chimera-7b"
+  api_base: "https://api.deepseek.com/v1"
+  api_key: ""
+  model: "deepseek-flash"
   # Target language for translation
   target_language: "zh"
   # Source language hint (auto = detect from ASR)
@@ -49,38 +51,3 @@ translation:
   temperature: 0.3
   # Enable streaming output
   streaming: true
-  # System prompt template ({source_lang}, {target_lang}, {context} will be replaced)
-  system_prompt: |
-    你是一个专业的影视字幕翻译专家。请将以下{source_lang}对话翻译为{target_lang}。
-    要求：
-    1. 保持口语化，符合目标语言观众的表达习惯
-    2. 简洁明了，每句翻译不超过原文两行
-    3. 如果语句不完整，结合上下文补全含义
-    4. 不要添加解释或注释，只输出翻译结果
-
-    近期对话上下文：
-    {context}
-
-subtitle:
-  # Font family
-  font_family: "Microsoft YaHei UI"
-  # Font size
-  font_size: 28
-  # Font color (hex)
-  font_color: "#FFFFFF"
-  # Outline color
-  outline_color: "#000000"
-  # Outline width
-  outline_width: 2
-  # Subtitle position from bottom (pixels)
-  bottom_margin: 80
-  # Show original text above translation
-  show_original: true
-  # Original text font size
-  original_font_size: 20
-  # Original text color
-  original_color: "#CCCCCC"
-  # Subtitle display duration (seconds)
-  display_duration: 5.0
-  # Window opacity (0.0 - 1.0)
-  opacity: 0.95

@@ -28,7 +28,14 @@ def test_dialogs_construct(monkeypatch):
     wizard._auto_timer.stop()
     assert wizard._download_btn.isEnabled()
     assert wizard._cancel_btn.isEnabled()
+    assert not wizard._proxy_fold.body.isVisibleTo(wizard)
+    wizard._proxy_fold.set_open(True)
+    assert wizard._proxy_fold.body.isVisibleTo(wizard)
     wizard.reject()
+
+    choice = dialogs.TranslationSetupDialog()
+    choice._pick("local")
+    assert choice.choice == "local"
 
     download = ModelDownloadDialog(
         [{"name": "Silero", "type": "silero-vad"}], hub="ms", proxy="none"

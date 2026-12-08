@@ -1,41 +1,55 @@
-name: Build portable release
+name: Release
 
 on:
   push:
     tags:
-      - 'v*'
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version label for the zip (optional, e.g. v1.0.0)'
-        required: false
-        default: ''
+        description: "Version without the v prefix, e.g. 1.0.1"
+        required: true
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  release:
     runs-on: windows-latest
+    env:
+      REPO_URL: https://github.com/${{ github.repository }}
+      CHANNEL: stable
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
 
-      - name: Build portable zip
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Resolve version
         shell: pwsh
         run: |
-          $version = "${{ github.event.inputs.version }}"
-          if (-not $version -and "${{ github.ref_type }}" -eq "tag") { $version = "${{ github.ref_name }}" }
-          if ($version) { ./build_release.ps1 -Version $version } else { ./build_release.ps1 }
+          $v = "${{ inputs.version }}"
+          if (-not $v) { $v = "${{ github.ref_name }}".TrimStart("v") }
+          "VERSION=$v" >> $env:GITHUB_ENV
 
-      - name: Upload workflow artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: LiveTranslate-portable
-          path: release/*.zip
+      - name: Install vpk
+        run: dotnet tool install vpk --tool-path .tmp/tools --version 1.2.161
 
-      - name: Attach to GitHub Release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release/*.zip
+      - name: Fetch previous release for delta packages
+        continue-on-error: true
+        shell: pwsh
+        run: .tmp/tools/vpk.exe download github --repoUrl $env:REPO_URL --channel $env:CHANNEL --outputDir .tmp/releases --token "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Build and pack
+        shell: pwsh
+        run: ./packaging/build_velopack.ps1 -Version $env:VERSION -Channel $env:CHANNEL
+
+      - name: Upload to GitHub Release
+        shell: pwsh
+        run: >
+          .tmp/tools/vpk.exe upload github --repoUrl $env:REPO_URL --channel $env:CHANNEL
+          --outputDir .tmp/releases --token "${{ secrets.GITHUB_TOKEN }}"
+          --tag "v$env:VERSION" --releaseName "LiveTranslate $env:VERSION" --publish --merge

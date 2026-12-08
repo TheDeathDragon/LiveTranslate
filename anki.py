@@ -1,3 +1,4 @@
+import html
 import logging
 
 import httpx
@@ -54,14 +55,10 @@ class AnkiClient:
         return int(self._call("addNote", note=note))
 
 
-def _escape(text: str) -> str:
-    return (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
 def render(template: str, values: dict) -> str:
     out = template or ""
     for k, v in values.items():
-        out = out.replace("{" + k + "}", _escape(str(v)))
+        out = out.replace("{" + k + "}", html.escape(str(v), quote=False))
     return out
 
 

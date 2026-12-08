@@ -7,11 +7,10 @@ and ``manifest.json`` for what is installed.
 Public API:
 - installed() -> list[dict]
 - install(model_id, variant=None, progress=None, cancel=None, proxy="system") -> dict
-- uninstall(model_id) -> None
 - LocalServer
 - model_entry(model_id, base_url) -> dict
 - detect_variant() -> "vulkan" | "cpu"
-- download(sources, dest, ...)  resumable multi-source downloader used by install
+- download(sources, dest, ...): resumable multi-source downloader
 """
 
 from __future__ import annotations
@@ -36,12 +35,12 @@ from pathlib import Path
 import httpx
 
 from model_manager import MODELS_DIR
+from paths import logs_dir
 
 log = logging.getLogger("LiveTranslate.LocalMT")
 
 LLAMA_TAG = "b13044"
 SERVER_ID = "llama.cpp"
-DEFAULT_MODEL_ID = "hy-mt1.5-1.8b"
 GITHUB_CONNECT_TIMEOUT = 8.0
 GITHUB_MIRROR_PREFIXES = (
     "",
@@ -116,7 +115,7 @@ class ServerError(Exception):
 
 
 def llm_dir() -> Path:
-    return Path(MODELS_DIR) / "llm"
+    return MODELS_DIR / "llm"
 
 
 def _manifest_path() -> Path:
@@ -124,7 +123,7 @@ def _manifest_path() -> Path:
 
 
 def _log_file() -> Path:
-    return Path(MODELS_DIR).parent / "logs" / "llama-server.log"
+    return logs_dir() / "llama-server.log"
 
 
 def _now() -> str:
@@ -180,54 +179,6 @@ def _find_item(item_id: str, variant: str | None) -> dict | None:
         if item.get("id") == item_id and item.get("variant") == variant and _files_present(item):
             return item
     return None
-
-
-def _delete_files(files: list[str]) -> None:
-    root = llm_dir()
-    stop = root.resolve()
-    parents: list[Path] = []
-    for rel in files:
-        path = root / rel
-        path.unlink(missing_ok=True)
-        path.with_name(path.name + ".part").unlink(missing_ok=True)
-        parents.append(path.parent)
-    for parent in parents:
-        current = parent
-        while True:
-            try:
-                resolved = current.resolve()
-            except OSError:
-                break
-            if resolved == stop or stop not in resolved.parents:
-                break
-            try:
-                current.rmdir()
-            except OSError:
-                break
-            current = current.parent
-
-
-def uninstall(model_id: str) -> None:
-    with _lock:
-        data = _read_manifest()
-        removed = [
-            item
-            for item in data["items"]
-            if item.get("id") == model_id and item.get("kind") == "model"
-        ]
-        if not removed:
-            raise KeyError(model_id)
-        for item in removed:
-            _delete_files(list(item.get("files") or []))
-        _write_manifest(
-            {
-                "items": [
-                    item
-                    for item in data["items"]
-                    if not (item.get("id") == model_id and item.get("kind") == "model")
-                ]
-            }
-        )
 
 
 def detect_variant() -> str:
@@ -290,7 +241,7 @@ def _server_sources(variant: str) -> list[str]:
     return [f"{prefix}{origin}" for prefix in _mirror_prefixes()]
 
 
-def _sha256(path: Path) -> str:
+def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
@@ -354,7 +305,7 @@ def download(
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
-    if dest.is_file() and sha256 and _sha256(dest).lower() == sha256.lower():
+    if dest.is_file() and sha256 and sha256_file(dest).lower() == sha256.lower():
         part.unlink(missing_ok=True)
         _emit(progress, dest.stat().st_size, size or dest.stat().st_size, "local")
         return dest
@@ -468,7 +419,7 @@ def _download_source(
     if size and (not part.is_file() or part.stat().st_size != size):
         got = part.stat().st_size if part.is_file() else 0
         raise DownloadError(f"incomplete download for {dest.name}: {got} != {size}")
-    if sha256 and _sha256(part).lower() != sha256.lower():
+    if sha256 and sha256_file(part).lower() != sha256.lower():
         part.unlink(missing_ok=True)
         raise ChecksumError(f"sha256 mismatch for {dest.name}")
     os.replace(part, dest)

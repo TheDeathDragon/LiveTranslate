@@ -3,7 +3,6 @@ import gc
 import os
 
 import numpy as np
-from faster_whisper import WhisperModel
 
 from translator import LANGUAGE_DISPLAY
 
@@ -17,8 +16,6 @@ LANGUAGE_NAMES = {**LANGUAGE_DISPLAY, "auto": "auto"}
 
 
 class ASREngine:
-    """Speech-to-text using faster-whisper."""
-
     def __init__(
         self,
         model_size="medium",
@@ -29,6 +26,8 @@ class ASREngine:
         download_root=None,
         pad_seconds=None,
     ):
+        from faster_whisper import WhisperModel
+
         self.language = language if language != "auto" else None
         self._model = WhisperModel(
             model_size,
@@ -82,10 +81,6 @@ class ASREngine:
         if self._pad_quantum != old_quantum:
             self._log_input_padding()
 
-    def to_device(self, device: str):
-        # ctranslate2 doesn't support device migration; must reload
-        return False
-
     def unload(self):
         model = self._model
         self._model = None
@@ -115,15 +110,15 @@ class ASREngine:
         log.debug(f"Whisper input padded: {original_samples} -> {padded_samples} samples")
         return padded
 
-    def transcribe(self, audio: np.ndarray, word_timestamps: bool = False) -> dict | None:
-        """Transcribe audio segment.
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        word_timestamps: bool = False,
+        prompt: str | None = None,
+    ) -> dict | None:
+        """audio: float32, 16kHz mono. prompt: Whisper initial prompt.
 
-        Args:
-            audio: float32 numpy array, 16kHz mono
-            word_timestamps: if True, include per-word timestamps in result
-
-        Returns:
-            dict with 'text', 'language', 'language_name' (and 'words' if word_timestamps) or None.
+        Returns text/language/language_name (plus words when word_timestamps) or None.
         """
         audio_input = self._prepare_audio_input(audio)
         segments, info = self._model.transcribe(
@@ -132,6 +127,7 @@ class ASREngine:
             beam_size=5,
             vad_filter=False,
             word_timestamps=word_timestamps,
+            initial_prompt=prompt or None,
         )
 
         text_parts = []

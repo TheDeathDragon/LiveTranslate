@@ -2,140 +2,92 @@
 
 **English** | [中文](README_zh.md)
 
-Real-time audio translation for Windows. Captures system audio (WASAPI loopback) and optional microphone input, runs ASR, translates via LLM API, and displays results in a transparent overlay.
+Real-time audio translation for Windows. LiveTranslate captures system audio (and optionally your microphone), recognizes speech, translates it with any OpenAI-compatible LLM or a local model, and shows the result in a transparent overlay and a subtitle window.
 
-Works with any system audio — videos, livestreams, voice chat. No player modifications needed.
+It works with anything that plays sound: videos, livestreams, games, voice chat. No player plugins needed.
 
-![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)
-![Windows](https://img.shields.io/badge/Platform-Windows-0078d4)
+![Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078d4)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-## Screenshot
-
 ![LiveTranslate](screenshot/en.png)
-
-## Video
 
 [![Install & Demo](https://img.shields.io/badge/Bilibili-Install%20%26%20Demo-00A1D6?logo=bilibili)](https://www.bilibili.com/video/BV1K2Awz6Euw)
 
 ## Features
 
-- **Real-time pipeline**: System audio → VAD → ASR → LLM translation → overlay
-- **Multiple ASR engines**: faster-whisper, SenseVoice, FunASR Nano, Anime-Whisper
-- **Remote ASR**: offload speech recognition to a GPU machine over HTTP — see [REMOTE_ASR.md](REMOTE_ASR.md)
-- **Any OpenAI-compatible API**: DeepSeek, Grok, Qwen, GPT, Ollama, vLLM, etc.
-- **Streaming translation display**: Real-time character-by-character translation output
-- **Per-model settings**: Streaming, structured output (JSON), context history, disable thinking
-- **Microphone mix-in**: Optionally mix microphone input with system audio for ASR
-- **Low-latency VAD**: 32ms chunks + Silero VAD with adaptive silence detection
-- **Transparent overlay**: Always-on-top, click-through, draggable, 14 color themes
-- **CUDA acceleration**: GPU-accelerated ASR inference
-- **Auto model management**: Setup wizard, ModelScope / HuggingFace dual sources
-- **Built-in benchmark**: Compare translation model speed and quality
+- **Real-time pipeline**: system audio -> VAD -> speech recognition -> translation -> overlay
+- **Runs on any PC**: the default engine (sherpa-onnx SenseVoice) is CPU only and needs no GPU or PyTorch
+- **Steady live subtitles**: incremental recognition with LocalAgreement; only text that two passes agree on is shown and translated
+- **Any OpenAI-compatible API**: DeepSeek, Qwen, GPT, Grok, Ollama, vLLM and more, with streaming output and per-provider thinking control
+- **Local translation**: one click downloads llama.cpp and a translation model for free offline use
+- **Subtitle window and OBS source**: outlined, animated subtitles for screen capture, or an OBS browser source
+- **Fluent interface**: light and dark themes, accent colors, 11 overlay color schemes
+- **Extras**: microphone mix-in, transcript files, Anki cards, translation benchmark, remote GPU recognition ([REMOTE_ASR.md](REMOTE_ASR.md))
 
-## Changelog
+## Install
 
-See [English Changelog](i18n/CHANGELOG_en.md) | [中文更新日志](i18n/CHANGELOG_zh.md)
+1. Download `LiveTranslate-stable-Setup.exe` from [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases) and run it. No Python or admin rights needed; it installs to `%LocalAppData%\LiveTranslate`.
+2. On first launch the app downloads the speech models (about 230 MB). Pick ModelScope (China) or Hugging Face.
+3. Choose how to translate: enter an API key (DeepSeek is preset), or download a local model.
 
-## Requirements
+A portable zip is also attached to each release.
 
-- **OS**: Windows 10/11
-- **Python**: 3.10–3.12 (or use the portable build)
-- **GPU** (recommended): NVIDIA + CUDA 12.6 (Blackwell GPUs like RTX 50xx require CUDA 12.8)
-- **Network**: Access to a translation API
+**Updates**: Settings > System > Check for updates. Updates are incremental and keep your models and settings.
 
-## Quick Start
-
-### Portable build (no Python required, recommended for non-developers)
-
-Download `LiveTranslate-portable-*.zip` from [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases), unzip, and double-click **`start.bat`**. The first run auto-downloads a portable Python 3.12 and installs GPU-aware dependencies — no Python installation needed.
-
-### From source
-
-```bash
-git clone https://github.com/TheDeathDragon/LiveTranslate.git
-cd LiveTranslate
-```
-
-Double-click **`install.bat`** — the installer will:
-1. Detect Python 3.10–3.12 (auto-install via winget if missing)
-2. Create a virtual environment
-3. Auto-detect NVIDIA GPU and let you choose CUDA / CPU PyTorch
-4. Install all dependencies
-
-Then double-click **`start.bat`** to launch.
-
-To update, double-click **`update.bat`** — it will pull the latest code and update dependencies (auto-installs Git via winget if missing).
-
-<details>
-<summary>Manual install</summary>
-
-```bash
-python -m venv .venv
-.venv\Scripts\activate
-
-# PyTorch (choose one)
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126  # CUDA
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128  # CUDA (RTX 50xx)
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu    # CPU only
-
-# Dependencies
-pip install -r requirements.txt
-
-# Launch
-.venv\Scripts\python.exe main.py
-```
-
-</details>
-
-## First Launch
-
-1. Setup wizard appears — choose download source (ModelScope / HuggingFace) and cache path
-2. Silero VAD + SenseVoice models download automatically (~1GB)
-3. Main UI appears when ready
+**Uninstall**: Windows Settings > Apps, or Settings > System > Uninstall in the app. This removes the program, downloaded models, settings, logs and transcripts.
 
 ## Translation API
 
-Settings → Translation tab:
+Add a model under Settings > General > Translation models:
 
-| Parameter | Example |
-|-----------|---------|
+| Field | Example |
+|-------|---------|
 | API Base | `https://api.deepseek.com/v1` |
-| API Key | Your key |
-| Model | `deepseek-chat` |
+| API Key | your key |
+| Model | `deepseek-flash` |
 | Proxy | `none` / `system` / custom URL |
 
-## Architecture
+Thinking models are switched to non-thinking mode automatically (DeepSeek, Qwen, GLM, OpenAI GPT-5). Use "Disable thinking" in the model dialog if your provider needs a different request shape.
 
-```
-Audio (WASAPI 32ms) → VAD (Silero) → ASR → LLM Translation → Overlay
-         ↑ optional mic mix-in
+## Requirements
+
+- Windows 10 or 11, 64-bit
+- A translation API, or about 2 GB of disk space for a local model
+
+## Development
+
+```powershell
+git clone https://github.com/TheDeathDragon/LiveTranslate.git
+cd LiveTranslate
+uv venv .venv --python 3.12
+uv pip install -r requirements.txt
+uv pip install --no-deps -r requirements-ui.txt
+.venv\Scripts\python.exe main.py
 ```
 
+`requirements.txt` includes the optional PyTorch engines (FunASR, faster-whisper, Anime-Whisper). Install PyTorch from the [PyTorch index](https://pytorch.org/get-started/locally/) that matches your GPU to use them. `requirements-min.txt` is the torch-free set the installer ships.
+
+Tests and lint:
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"; python -m pytest -q tests
+python -m ruff check --select F,E,W --ignore E501,E402 *.py tests/*.py
 ```
-main.py                 Entry point & pipeline
-├── audio_capture.py    WASAPI loopback + mic mix-in
-├── vad_processor.py    Silero VAD
-├── asr_engine.py       faster-whisper backend
-├── asr_funasr.py       Unified FunASR model selector backend
-├── asr_sensevoice.py   SenseVoice backend
-├── asr_funasr_nano.py  FunASR Nano backend
-├── asr_anime_whisper.py Anime-Whisper backend (ja anime/galgame)
-├── asr_remote.py        Remote Whisper client (→ asr_server.py, see REMOTE_ASR.md)
-├── translator.py       OpenAI-compatible client (streaming, JSON schema, context)
-├── model_manager.py    Model download & cache
-├── subtitle_overlay.py PyQt6 overlay
-├── control_panel.py    Settings UI (7 tabs)
-├── dialogs.py          Wizard, download & model config dialogs
-└── benchmark.py        Translation benchmark
-```
+
+Releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed. See [packaging/README.md](packaging/README.md).
+
+## Changelog
+
+[English](i18n/CHANGELOG_en.md) | [中文](i18n/CHANGELOG_zh.md)
 
 ## Acknowledgements
 
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — Whisper inference via CTranslate2
-- [FunASR](https://github.com/modelscope/FunASR) — SenseVoice / Fun-ASR-Nano
-- [Anime-Whisper](https://huggingface.co/litagin/anime-whisper) — Japanese anime/galgame ASR
-- [Silero VAD](https://github.com/snakers4/silero-vad) — Voice activity detection
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and [SenseVoice](https://github.com/FunAudioLLM/SenseVoice): default speech recognition
+- [FunASR](https://github.com/modelscope/FunASR), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Anime-Whisper](https://huggingface.co/litagin/anime-whisper): optional engines
+- [Silero VAD](https://github.com/snakers4/silero-vad): voice activity detection
+- [llama.cpp](https://github.com/ggml-org/llama.cpp): local translation models
+- [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets): interface components
+- [Velopack](https://github.com/velopack/velopack): installer and updates
 
 ## Star History
 

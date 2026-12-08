@@ -11,6 +11,7 @@ logs/
 docs/
 transcripts/
 user_settings.json
+CLAUDE.local.md
 
 # IDE
 .vscode/
@@ -26,5 +27,4 @@ Desktop.ini
 # Distribution
 dist/
 build/
-release/
 *.egg-info/

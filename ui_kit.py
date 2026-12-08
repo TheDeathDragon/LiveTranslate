@@ -62,22 +62,31 @@ class Row(SimpleCardWidget):
         self._h = QHBoxLayout(self)
         self._h.setContentsMargins(16, 10, 14, 10)
         self._h.setSpacing(12)
-        text = QVBoxLayout()
-        text.setSpacing(0)
+        self._text = QVBoxLayout()
+        self._text.setSpacing(0)
         self.title = BodyLabel(title)
-        text.addWidget(self.title)
-        self.desc = _muted(CaptionLabel(desc or ""))
-        self.desc.setVisible(bool(desc))
-        text.addWidget(self.desc)
-        self._h.addLayout(text, 1)
+        self._text.addWidget(self.title)
+        self._desc = None
+        self._h.addLayout(self._text, 1)
+        self.set_desc(desc)
         if control is not None:
             self.add(control)
+
+    @property
+    def desc(self):
+        if self._desc is None:
+            self._desc = _muted(CaptionLabel(""))
+            self._desc.setVisible(False)
+            self._text.addWidget(self._desc)
+        return self._desc
 
     def add(self, w, stretch=0):
         self._h.addWidget(w, stretch, Qt.AlignmentFlag.AlignVCenter)
         return w
 
     def set_desc(self, text: str):
+        if not text and self._desc is None:
+            return
         self.desc.setText(text or "")
         self.desc.setVisible(bool(text))
 

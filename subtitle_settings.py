@@ -1,13 +1,11 @@
 """Subtitle window settings embedded in the control panel."""
 
 import os
-from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -32,12 +30,11 @@ from qfluentwidgets import (
     TransparentToolButton,
 )
 
-from dialogs import available_screen_height, make_scroll_area
 from i18n import LANGUAGES, t
+import paths
 from subtitle_window import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
 from ui_kit import Row, combo, switch
 
-_PROJECT_DIR = Path(__file__).parent
 
 _ANIMATIONS = (
     ("none", "subwin_anim_none"),
@@ -57,23 +54,7 @@ _ALIGNS = (
     ("center", "subwin_align_center"),
     ("right", "subwin_align_right"),
 )
-_NEW_LINE = {
-    "type": "translation",
-    "lang": "en",
-    "enabled": True,
-    "font_family": "Microsoft YaHei UI",
-    "font_size": 24,
-    "color": "#FFFFFF",
-    "opacity": 255,
-    "outline_enabled": True,
-    "outline_color": "#000000",
-    "outline_width": 2,
-    "align": "center",
-    "bg_image": "",
-    "entry_animation": "none",
-    "exit_animation": "none",
-    "animation_duration": 300,
-}
+_NEW_LINE = {**DEFAULT_SUBTITLE_WIN_SETTINGS["lines"][0], "type": "translation", "lang": "en"}
 
 
 def _labeled(pairs):
@@ -89,7 +70,7 @@ def _as_int(value, default):
 
 def _project_relative(path: str) -> str:
     try:
-        rel = os.path.relpath(path, _PROJECT_DIR)
+        rel = os.path.relpath(path, paths.bundle_dir())
     except ValueError:
         return path
     if rel.startswith(".."):
@@ -124,8 +105,7 @@ def _set_font(box, family):
     if index < 0:
         box.addItem(family)
         index = box.count() - 1
-    if index >= 0:
-        box.setCurrentIndex(index)
+    box.setCurrentIndex(index)
 
 
 def _set_combo(box, value):
@@ -151,10 +131,6 @@ def _spin(low, high, suffix=""):
     if suffix:
         box.setSuffix(suffix)
     return box
-
-
-def _bare_switch(checked):
-    return switch(checked)
 
 
 def _button_bar(button, top=6):
@@ -193,8 +169,6 @@ def _image_buttons(edit, on_change):
 
 
 class LineEditDialog(MessageBoxBase):
-    """Edits one subtitle text line."""
-
     def __init__(self, cfg: dict, parent=None):
         self._cfg = dict(cfg or {})
         self._host = None
@@ -230,7 +204,7 @@ class LineEditDialog(MessageBoxBase):
         self._form.setSpacing(2)
         scroll.setWidget(body)
 
-        self._enabled = _bare_switch(self._cfg.get("enabled", True))
+        self._enabled = switch(self._cfg.get("enabled", True))
         self._pair(t("row_subwin_enabled"), self._enabled)
 
         self._type = combo(
@@ -264,7 +238,7 @@ class LineEditDialog(MessageBoxBase):
         self._pair(t("row_subwin_align"), self._align)
 
         self._group(t("subwin_outline"))
-        self._outline = _bare_switch(self._cfg.get("outline_enabled", True))
+        self._outline = switch(self._cfg.get("outline_enabled", True))
         self._pair(t("row_subwin_outline"), self._outline)
         self._outline_color = _color_button(self._outline_hex, t("row_subwin_outline_color"))
         self._outline_color.colorChanged.connect(self._on_outline_color)
@@ -626,9 +600,9 @@ class SubtitleSettingsWidget(QWidget):
         row.installEventFilter(self)
         self._line_rows[row] = index
 
-        switch = _bare_switch(cfg.get("enabled", True))
-        switch.setToolTip(t("row_subwin_enabled"))
-        switch.checkedChanged.connect(lambda on, i=index: self._set_enabled(i, on))
+        toggle = switch(cfg.get("enabled", True))
+        toggle.setToolTip(t("row_subwin_enabled"))
+        toggle.checkedChanged.connect(lambda on, i=index: self._set_enabled(i, on))
         edit = PushButton(FIF.EDIT, t("btn_edit"))
         edit.setObjectName(f"line-edit-{index}")
         edit.clicked.connect(lambda _=False, i=index: self._edit_line(i))
@@ -644,7 +618,7 @@ class SubtitleSettingsWidget(QWidget):
         remove.setToolTip(t("btn_remove"))
         remove.setEnabled(count > 1)
         remove.clicked.connect(lambda _=False, i=index: self._remove_line(i))
-        row.add(switch)
+        row.add(toggle)
         row.add(edit)
         row.add(up)
         row.add(down)
@@ -668,7 +642,6 @@ class SubtitleSettingsWidget(QWidget):
             return
         lines[index]["enabled"] = bool(on)
         self._settings["lines"] = lines
-        self._refresh_lines()
         self._schedule_emit()
 
     def _edit_line(self, index):
@@ -773,23 +746,3 @@ class SubtitleSettingsWidget(QWidget):
 
     def _open_obs_url(self):
         QDesktopServices.openUrl(QUrl(self._obs_target_url()))
-
-
-class SubtitleSettingsDialog(QDialog):
-    """Standalone dialog wrapper for SubtitleSettingsWidget."""
-
-    settings_changed = Signal(dict)
-
-    def __init__(self, current_settings=None, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self._widget = SubtitleSettingsWidget(current_settings, self)
-        self._widget.settings_changed.connect(self.settings_changed.emit)
-        layout.addWidget(make_scroll_area(self._widget))
-        self.setWindowTitle(t("subwin_settings"))
-        self.setMinimumSize(520, 400)
-        self.resize(560, min(640, available_screen_height(self)))
-
-    def get_settings(self) -> dict:
-        return self._widget.get_settings()

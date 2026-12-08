@@ -1,8 +1,11 @@
+import copy
 import json
 import logging
+import re
 import time
 
 import httpx
+import openai
 from openai import OpenAI
 
 log = logging.getLogger("LiveTranslate.TL")
@@ -115,8 +118,7 @@ def make_openai_client(
 
 
 class RepetitionError(Exception):
-    """Raised when model output contains repetition loops."""
-    pass
+    """Model output contains a repetition loop."""
 
 
 class ThinkingBudgetError(Exception):
@@ -193,19 +195,60 @@ _OVERRIDE_KEYS = (
 #   qwen:     DashScope/Model Studio, SiliconFlow (flat enable_thinking)
 #   vllm:     self-hosted vLLM/SGLang (chat template kwarg)
 #   openai:   OpenAI GPT-5.1+/Grok 4.3+ (reasoning_effort=none)
+#   minimal:  original OpenAI GPT-5/-mini/-nano, which cannot go below minimal
 #   off:      send nothing (non-thinking models, LM Studio, Ollama /v1)
-THINKING_STYLES = ("auto", "deepseek", "qwen", "vllm", "openai", "off")
+THINKING_STYLES = ("auto", "deepseek", "qwen", "vllm", "openai", "minimal", "off")
 
 _NESTED_THINKING_MODELS = ("deepseek", "glm")
 _NESTED_THINKING_ENDPOINTS = ("deepseek", "volces", "api.z.ai", "bigmodel")
-_PARAMLESS_ENDPOINTS = ("api.openai.com", "api.x.ai", "api.anthropic.com")
+_OPENAI_ENDPOINTS = ("api.openai.com", "openai.azure.com")
+_PARAMLESS_ENDPOINTS = ("api.x.ai", "api.anthropic.com")
+_OPENAI_MODEL_RE = re.compile(r"(?:^|/)(?:gpt-(\d+)(?:\.(\d+))?|o\d)")
+DEEPSEEK_MODEL = "deepseek-flash"
+_DEEPSEEK_RETIRED = ("deepseek-chat", "deepseek-reasoner")
+
+
+def is_openai_endpoint(api_base) -> bool:
+    endpoint = str(api_base or "").lower()
+    return any(m in endpoint for m in _OPENAI_ENDPOINTS)
+
+
+def _openai_reasoning_style(model_id: str) -> str:
+    # Non-reasoning ids reject reasoning_effort, so only GPT-5+ reasoning models get one.
+    m = _OPENAI_MODEL_RE.search(model_id)
+    if not m or m.group(1) is None or "chat" in model_id:
+        return "off"
+    version = (int(m.group(1)), int(m.group(2) or 0))
+    if version < (5, 0):
+        return "off"
+    return "minimal" if version == (5, 0) else "openai"
+
+
+def _rejects_temperature(api_base, model, style) -> bool:
+    if not is_openai_endpoint(api_base):
+        return False
+    m = _OPENAI_MODEL_RE.search(str(model or "").lower())
+    return style == "minimal" or bool(m and m.group(1) is None)
+
+
+def migrate_deepseek_models(settings: dict | None) -> bool:
+    """Move official DeepSeek entries off the retired deepseek-chat/-reasoner ids."""
+    changed = False
+    for m in (settings or {}).get("models") or []:
+        if "api.deepseek.com" in str(m.get("api_base", "")).lower() and m.get("model") in _DEEPSEEK_RETIRED:
+            m["model"] = DEEPSEEK_MODEL
+            if m.get("thinking_style") in (None, "off"):
+                m["thinking_style"] = "auto"
+            changed = True
+    return changed
 
 
 def resolve_thinking_style(style, api_base, model) -> str:
     """Resolve a thinking_style setting to a concrete provider style.
 
-    "auto" guesses from the endpoint/model id; official OpenAI-like
-    endpoints get "off" because they reject unknown request parameters.
+    "auto" guesses from the endpoint/model id. Official OpenAI endpoints get
+    reasoning_effort only for GPT-5+ reasoning ids; xAI/Anthropic get "off"
+    because they reject unknown request parameters.
     """
     if style in THINKING_STYLES and style != "auto":
         return style
@@ -215,6 +258,8 @@ def resolve_thinking_style(style, api_base, model) -> str:
         m in endpoint for m in _NESTED_THINKING_ENDPOINTS
     ):
         return "deepseek"
+    if any(m in endpoint for m in _OPENAI_ENDPOINTS):
+        return _openai_reasoning_style(model_id)
     if any(m in endpoint for m in _PARAMLESS_ENDPOINTS):
         return "off"
     return "qwen"
@@ -230,12 +275,12 @@ def thinking_disable_body(style: str) -> dict:
         return {"chat_template_kwargs": {"enable_thinking": False}}
     if style == "openai":
         return {"reasoning_effort": "none"}
+    if style == "minimal":
+        return {"reasoning_effort": "minimal"}
     return {}
 
 
 class Translator:
-    """LLM-based translation using OpenAI-compatible API."""
-
     def __init__(
         self,
         api_base,
@@ -259,7 +304,7 @@ class Translator:
         self._api_base = api_base or ""
         self._no_system_role = no_system_role
         if thinking_style is None:
-            # Legacy configs only carry the no_think bool
+            # legacy configs only carry the no_think bool
             thinking_style = "auto" if no_think else "off"
         self._thinking_style = resolve_thinking_style(
             thinking_style, api_base, model
@@ -287,13 +332,14 @@ class Translator:
             log.info(f"Translator extra_body: {self._extra_body}")
         self._system_prompt_template = system_prompt or DEFAULT_PROMPT
         self._context_turns = 0
-        self._history = []  # list of (source_text, translated_text)
+        self._history = []  # (source_text, translated_text)
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
+        self._stream_usage = True
 
     @property
     def last_usage(self):
-        """(prompt_tokens, completion_tokens) from last translate call."""
+        """(prompt_tokens, completion_tokens) of the last call."""
         return self._last_prompt_tokens, self._last_completion_tokens
 
     def set_target_language(self, target_language: str):
@@ -319,22 +365,11 @@ class Translator:
         return "\n".join(lines).rstrip()
 
     def with_target_language(self, target_language: str) -> "Translator":
-        """Create a new Translator with a different target language, sharing the same client."""
-        t = Translator.__new__(Translator)
-        t._client = self._client
-        t._api_base = self._api_base
-        t._no_system_role = self._no_system_role
-        t._thinking_style = self._thinking_style
-        t._json_response = self._json_response
-        t._model = self._model
+        """Clone with another target language. Shares the client and has no history."""
+        t = copy.copy(self)
         t._target_language = target_language
-        t._max_tokens = self._max_tokens
-        t._temperature = self._temperature
-        t._streaming = self._streaming
-        t._timeout = self._timeout
         t._overrides = dict(self._overrides)
         t._extra_body = dict(self._extra_body)
-        t._system_prompt_template = self._system_prompt_template
         t._context_turns = 0
         t._history = []
         t._last_prompt_tokens = 0
@@ -362,7 +397,6 @@ class Translator:
             msgs = [{"role": "user", "content": f"{system_prompt}\n{text}"}]
         else:
             msgs = [{"role": "system", "content": system_prompt}]
-            # Append recent history as context
             if (
                 self._context_turns > 0
                 and self._history
@@ -388,9 +422,13 @@ class Translator:
             max_tokens=self._max_tokens,
             temperature=self._temperature,
         )
+        if _rejects_temperature(self._api_base, self._model, self._thinking_style):
+            del kwargs["temperature"]
         for k in _OVERRIDE_KEYS:
             if k in self._overrides:
                 kwargs[k] = self._overrides[k]
+        if is_openai_endpoint(self._api_base):
+            kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
         extra_body = thinking_disable_body(self._thinking_style)
         if self._extra_body:
             extra_body.update(self._extra_body)
@@ -426,12 +464,9 @@ class Translator:
         return result
 
     def translate_iter(self, text: str, source_language: str = "en"):
-        """Generator that yields accumulated partial text, then final result.
+        """Yield accumulated partial text while streaming; the last value is the final result.
 
-        Non-streaming or json_response mode: yields once with the final result.
-        Streaming mode: yields partial accumulated text as chunks arrive.
-        The final yielded value is always the complete translation.
-        Caller should use the last yielded value as the final result.
+        Non-streaming and json_response modes yield only the final result.
         """
         system_prompt = self._build_system_prompt(source_language)
         if not self._streaming:
@@ -440,17 +475,9 @@ class Translator:
             yield result
             return
 
-        # Streaming path
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
-        base_kwargs = self._build_request_kwargs(system_prompt, text, stream=True)
-        try:
-            stream = self._client.chat.completions.create(
-                **base_kwargs,
-                stream_options={"include_usage": True},
-            )
-        except Exception:
-            stream = self._client.chat.completions.create(**base_kwargs)
+        stream = self._open_stream(system_prompt, text)
 
         deadline = time.monotonic() + self._timeout
         chunks = []
@@ -479,7 +506,7 @@ class Translator:
         yield result
 
     def _extract_json_translation(self, raw: str) -> str:
-        """Extract translation from JSON response, fallback to raw text."""
+        """The "t" field of a JSON reply, else the raw text."""
         try:
             data = json.loads(raw)
             if isinstance(data, dict) and "t" in data:
@@ -504,7 +531,6 @@ class Translator:
 
     @staticmethod
     def _check_repetition(text: str) -> bool:
-        """Detect repetition loops in model output."""
         if not text or len(text) < 40:
             return False
         for plen in range(8, len(text) // 2 + 1):
@@ -526,17 +552,23 @@ class Translator:
         self._warn_if_thinking_burned(result)
         return result
 
+    def _open_stream(self, system_prompt, text):
+        kwargs = self._build_request_kwargs(system_prompt, text, stream=True)
+        create = self._client.chat.completions.create
+        if not self._stream_usage:
+            return create(**kwargs)
+        try:
+            return create(**kwargs, stream_options={"include_usage": True})
+        except openai.BadRequestError as exc:
+            stream = create(**kwargs)
+            self._stream_usage = False
+            log.info(f"Provider rejected stream_options, sending without it from now on: {exc}")
+            return stream
+
     def _translate_streaming(self, system_prompt, text):
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
-        base_kwargs = self._build_request_kwargs(system_prompt, text, stream=True)
-        try:
-            stream = self._client.chat.completions.create(
-                **base_kwargs,
-                stream_options={"include_usage": True},
-            )
-        except Exception:
-            stream = self._client.chat.completions.create(**base_kwargs)
+        stream = self._open_stream(system_prompt, text)
 
         deadline = time.monotonic() + self._timeout
         chunks = []

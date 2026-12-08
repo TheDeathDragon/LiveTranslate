@@ -73,8 +73,6 @@ SCHEME_ORDER = list(SCHEMES) + ["custom"]
 _CUSTOM_MAP = {"bg": "bg_color", "header": "header_color", "text": "translation_color",
                "dim": "original_color", "meta": "timestamp_color"}
 
-_LEGACY_PRESETS = {"transparent", "compact", "light"}
-
 
 def system_is_dark() -> bool:
     try:

@@ -2,6 +2,21 @@ import model_manager
 from model_manager import choose_fallback_asr_engine, suggest_fallback_asr_engine
 
 
+def test_cached_sherpa_is_the_first_fallback():
+    patch = choose_fallback_asr_engine(
+        "funasr",
+        {
+            "sherpa": True,
+            "funasr": False,
+            "whisper": True,
+            "anime-whisper": False,
+            "remote-whisper": True,
+        },
+    )
+
+    assert patch == {"asr_engine": "sherpa"}
+
+
 def test_missing_model_download_failure_falls_back_to_cached_engine():
     patch = choose_fallback_asr_engine(
         "funasr",

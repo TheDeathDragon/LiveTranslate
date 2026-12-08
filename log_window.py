@@ -79,7 +79,7 @@ class LogView(QWidget):
         self._follow_label = CaptionLabel(t("auto_scroll"))
         self._follow_switch = switch()
         self._follow_switch.setChecked(True)
-        self._follow_switch.checkedChanged.connect(self.set_follow)
+        self._follow_switch.checkedChanged.connect(self._on_follow)
         self._clear_btn = PushButton(t("clear"))
         self._clear_btn.clicked.connect(self.clear)
         self._copy_btn = PushButton(t("btn_copy"))
@@ -146,10 +146,8 @@ class LogView(QWidget):
     def set_query(self, text: str):
         self._search.setText(text)
 
-    def set_follow(self, follow: bool):
+    def _on_follow(self, follow: bool):
         self._follow = bool(follow)
-        if self._follow_switch.isChecked() != self._follow:
-            self._follow_switch.setChecked(self._follow)
         if self._follow:
             bar = self._edit.verticalScrollBar()
             bar.setValue(bar.maximum())

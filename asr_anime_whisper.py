@@ -38,26 +38,9 @@ class AnimeWhisperEngine:
         log.info(f"AnimeWhisper loaded from {model} on {device}")
 
     def set_language(self, language: str):
-        # Model is Japanese-only; ignore attempts to change
         if language not in ("auto", "ja", None):
             log.info(f"AnimeWhisper is Japanese-only, ignoring language={language}")
         self.language = "ja"
-
-    def to_device(self, device: str):
-        try:
-            import torch
-
-            model = self._pipe.model
-            if device == "cpu":
-                model.to("cpu", dtype=torch.float32)
-            else:
-                model.to(device, dtype=torch.float16)
-            self._pipe.device = model.device
-            log.info(f"AnimeWhisper moved to {device}")
-            return True
-        except Exception as e:
-            log.warning(f"AnimeWhisper to_device failed: {e}")
-            return False
 
     def unload(self):
         if hasattr(self, "_pipe") and self._pipe is not None:
@@ -68,7 +51,7 @@ class AnimeWhisperEngine:
             self._pipe = None
 
     def transcribe(self, audio: np.ndarray) -> dict | None:
-        """Transcribe audio segment (float32, 16kHz mono)."""
+        """audio: float32, 16kHz mono."""
         if audio.dtype != np.float32:
             audio = audio.astype(np.float32)
 

@@ -2,12 +2,14 @@ from pathlib import Path
 
 import pytest
 
+import local_mt
 import model_manager as mm
 
 
 @pytest.fixture
 def models(tmp_path, monkeypatch):
     monkeypatch.setattr(mm, "MODELS_DIR", tmp_path)
+    monkeypatch.setattr(local_mt, "MODELS_DIR", tmp_path)
     return tmp_path
 
 

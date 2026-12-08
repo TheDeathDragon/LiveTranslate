@@ -9,18 +9,18 @@ import torch
 
 log = logging.getLogger("LiveTranslate.FunASR-Nano")
 
-# Add bundled code to path so model.py can resolve its imports (ctc, tools.utils)
+# bundled model code; on sys.path so model.py resolves ctc and tools.utils
 _NANO_DIR = os.path.join(os.path.dirname(__file__), "funasr_nano")
 
 
 class FunASRNanoEngine:
-    """Speech-to-text using Fun-ASR-Nano-2512 or Fun-ASR-MLT-Nano-2512."""
+    """Fun-ASR-Nano-2512 or Fun-ASR-MLT-Nano-2512."""
 
     def __init__(self, device="cuda", hub="ms", engine_type="funasr-nano"):
         if _NANO_DIR not in sys.path:
             sys.path.insert(0, _NANO_DIR)
 
-        # Pre-register FunASRNano model class before AutoModel looks it up
+        # registers the FunASRNano class before AutoModel looks it up
         import model as _nano_model  # noqa: F401
 
         from funasr import AutoModel
@@ -36,7 +36,7 @@ class FunASRNanoEngine:
         model = local or model_name
 
         if local:
-            # Safety net; the download flow normally fetches these up-front.
+            # normally already fetched by the download flow
             ensure_qwen_weights(local, hub=hub)
             neutralize_funasr_requirements(local)
 
@@ -61,10 +61,6 @@ class FunASRNanoEngine:
         self.language = language if language != "auto" else None
         log.info(f"Fun-ASR-Nano language: {old} -> {self.language}")
 
-    def to_device(self, device: str):
-        self._model.model.to(device)
-        log.info(f"Fun-ASR-Nano moved to {device}")
-
     def unload(self):
         if hasattr(self, "_model") and self._model is not None:
             try:
@@ -74,7 +70,7 @@ class FunASRNanoEngine:
             self._model = None
 
     def transcribe(self, audio: np.ndarray) -> dict | None:
-        """Transcribe audio segment (float32, 16kHz mono)."""
+        """audio: float32, 16kHz mono."""
         tmp = tempfile.mktemp(suffix=".wav")
         try:
             audio_16bit = (audio * 32767).astype(np.int16)
@@ -99,10 +95,8 @@ class FunASRNanoEngine:
         if not result or not result[0].get("text"):
             return None
 
-        # "text" keeps punctuation; "text_tn" strips it all via regex
+        # "text" keeps punctuation; "text_tn" strips it
         text = result[0]["text"]
-
-        # Clean special tags
         text = re.sub(r"<\|[^|]+\|>", "", text).strip()
 
         if not text or text == "sil":

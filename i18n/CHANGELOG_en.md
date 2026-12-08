@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-08
+- New interface: the settings window, overlay and subtitle settings use a Fluent design with light and dark themes, accent colors and 11 overlay color schemes; the overlay shows the translation above the original, fades new messages in and scrolls smoothly
+- Windows installer: run Setup.exe to install, no Python needed; Settings > System checks for updates and applies delta upgrades, and models, settings and transcripts survive updates
+- Simpler first run: after the speech models download you pick an online API or a local model, and proxy options stay folded away
+- sherpa-onnx SenseVoice is the default speech engine: no PyTorch, smaller, faster to start, CPU only; FunASR SenseVoice users are migrated automatically
+- Steadier live subtitles: incremental recognition uses LocalAgreement, so only text two passes agree on is shown and translated; finished sentences are no longer split at commas
+- Current API shapes: DeepSeek retired deepseek-chat and deepseek-reasoner, so saved entries move to deepseek-flash with thinking off; OpenAI GPT-5 models get reasoning turned off and use max_completion_tokens
+- Local translation models: one click downloads llama.cpp and a translation model for free offline translation without an API key
+- OBS browser source: add a browser source in OBS to show live subtitles styled like the subtitle window
+- Stable subtitle mode (#54): show only complete final translations without live partial updates
+- Anki cards: add words or sentences from the overlay to Anki
+- High DPI: the subtitle window redraws at the new scale when moved between monitors with different scaling
+- Uninstall and cleanup: the installed app can be uninstalled from Settings > System, or you can delete only the models to free space; the interface uses system fonts and no longer downloads fonts
+
 ## 2026-08-17
 - Incremental ASR sentence segmentation switched from PySBD to yasbd-lib (#37): API-compatible with no behavior change, adds native rules for Korean and 16 more languages (Korean previously fell back to English rules), and is much faster on long text
 - Fixed empty translations showing up as untranslated same-language text with DeepSeek (#38): DeepSeek defaults to thinking mode ON and only accepts thinking.type=disabled to turn it off, while the previously sent enable_thinking=false is a Qwen-style flag it ignores; the model edit dialog now has a "Disable thinking" style selector (auto-detect / DeepSeek / Volcano Ark / GLM / Qwen / DashScope / SiliconFlow / self-hosted vLLM / SGLang / OpenAI / Grok reasoning_effort / do not send), auto-detect no longer sends unknown parameters to official OpenAI-style endpoints that reject them, and a diagnostic warning is logged when reasoning burns the whole token budget and returns an empty completion

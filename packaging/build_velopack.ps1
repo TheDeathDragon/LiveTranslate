@@ -1,12 +1,12 @@
-# Build a PyInstaller onedir and pack it with Velopack.
-# All scratch output stays under <repo>/.tmp. Does not install the app.
+# Build the PyInstaller onedir and pack it with Velopack.
+# Everything (venv, caches, tools, output) stays under <repo>/.tmp.
 
 param(
-    [string]$Version = "0.1.0",
+    [Parameter(Mandatory = $true)][string]$Version,
     [string]$DeltaVersion = "",
     [string]$Channel = "stable",
     [string]$Shortcuts = "",
-    [switch]$Launch
+    [switch]$PackOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,158 +14,96 @@ $PackagingDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = Split-Path -Parent $PackagingDir
 Set-Location $Root
 
-$Py = "C:\Users\Shiro\Desktop\Dev\LiveTrans\.venv\Scripts\python.exe"
-if (-not (Test-Path $Py)) { throw "Project python not found: $Py" }
-
 $Tmp = Join-Path $Root ".tmp"
-$TempDir = Join-Path $Tmp "temp"
-$PyDeps = Join-Path $Tmp "pydeps"
+$Venv = Join-Path $Tmp "build-venv"
 $Dist = Join-Path $Tmp "dist"
-$Work = Join-Path $Tmp "pyi-work"
 $Releases = Join-Path $Tmp "releases"
 $Tools = Join-Path $Tmp "tools"
-$Summary = Join-Path $Tmp "size-summary.txt"
-
-foreach ($dir in @($Tmp, $TempDir, $PyDeps, $Dist, $Work, $Releases, $Tools)) {
+$IconDir = Join-Path $Tmp "icon"
+$Notes = Join-Path $Tmp "release-notes.md"
+foreach ($dir in @($Tmp, $Dist, $Releases, $Tools)) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
 
-$env:TEMP = $TempDir
-$env:TMP = $TempDir
-$env:PIP_CACHE_DIR = Join-Path $Root ".pip-cache"
+$env:TEMP = Join-Path $Tmp "temp"
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 $env:UV_CACHE_DIR = Join-Path $Root ".uv-cache"
+$env:UV_PYTHON_INSTALL_DIR = Join-Path $Tmp "python"
+$env:UV_LINK_MODE = "copy"
 $env:NUGET_PACKAGES = Join-Path $Tmp "nuget"
 $env:DOTNET_CLI_HOME = Join-Path $Tmp "dotnet"
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
-$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = "1"
 $env:DOTNET_NOLOGO = "1"
 $env:PYINSTALLER_CONFIG_DIR = Join-Path $Tmp "pyinstaller"
 $env:PYTHONNOUSERSITE = "1"
-$env:PYTHONPATH = $PyDeps
+Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 
-function Write-Step { param($msg) Write-Host "`n[VELOPACK] $msg" -ForegroundColor Cyan }
-
-function Get-DirSize {
-    param([string]$Path)
-    if (-not (Test-Path $Path)) { return 0 }
-    $sum = (Get-ChildItem -LiteralPath $Path -Recurse -File -ErrorAction SilentlyContinue |
-        Measure-Object -Property Length -Sum).Sum
-    if (-not $sum) { return 0 }
-    return [int64]$sum
+function Write-Step { param($msg) Write-Host "`n[build] $msg" -ForegroundColor Cyan }
+function Invoke-Checked {
+    param([string]$What, [scriptblock]$Run)
+    & $Run
+    if ($LASTEXITCODE -ne 0) { throw "$What failed" }
 }
 
-function Format-Bytes {
-    param([int64]$Size)
-    if ($Size -ge 1GB) { return "{0:N2} GB" -f ($Size / 1GB) }
-    if ($Size -ge 1MB) { return "{0:N1} MB" -f ($Size / 1MB) }
-    return "$Size B"
+$Py = Join-Path $Venv "Scripts\python.exe"
+if (-not (Test-Path $Py)) {
+    Write-Step "Build venv (Python 3.12)"
+    Invoke-Checked "uv venv" { uv venv $Venv --python 3.12 }
+    Invoke-Checked "requirements-min" { uv pip install --python $Py -r requirements-min.txt }
+    Invoke-Checked "requirements-ui" { uv pip install --python $Py --no-deps -r requirements-ui.txt }
+    Invoke-Checked "requirements-build" { uv pip install --python $Py -r packaging\requirements-build.txt }
 }
 
-Write-Step "Installing PyInstaller and velopack into .tmp/pydeps"
-& $Py -m pip install --disable-pip-version-check --target $PyDeps -r (Join-Path $PackagingDir "requirements-build.txt")
-if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
-
-Write-Step "PyInstaller onedir"
-if (Test-Path (Join-Path $Dist "LiveTranslate")) {
-    Remove-Item -Recurse -Force (Join-Path $Dist "LiveTranslate")
+Write-Step "Icon, splash and release notes"
+Invoke-Checked "make_icon" { & $Py packaging\make_icon.py $IconDir }
+Invoke-Checked "release notes" {
+    & $Py -c "import sys, changelog; open(sys.argv[1], 'w', encoding='utf-8').write(changelog.release_notes())" $Notes
 }
-$sw = [Diagnostics.Stopwatch]::StartNew()
-& $Py -m PyInstaller --noconfirm --clean `
-    --distpath $Dist `
-    --workpath $Work `
-    (Join-Path $PackagingDir "livetranslate.spec")
-if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
-$sw.Stop()
-$pyiSeconds = [int]$sw.Elapsed.TotalSeconds
-$onedir = Join-Path $Dist "LiveTranslate"
-$onedirSize = Get-DirSize $onedir
-Write-Host ("onedir {0} in {1}s" -f (Format-Bytes $onedirSize), $pyiSeconds)
 
-Write-Step "dotnet tool install vpk 1.2.161"
-$vpk = Join-Path $Tools "vpk.exe"
-if (-not (Test-Path $vpk)) {
-    & dotnet tool install vpk --tool-path $Tools --version 1.2.161
-    if ($LASTEXITCODE -ne 0) { throw "dotnet tool install vpk failed" }
+$Onedir = Join-Path $Dist "LiveTranslate"
+if (-not $PackOnly) {
+    Write-Step "PyInstaller"
+    if (Test-Path $Onedir) { Remove-Item -Recurse -Force $Onedir }
+    Invoke-Checked "PyInstaller" {
+        & $Py -m PyInstaller --noconfirm --clean --distpath $Dist --workpath (Join-Path $Tmp "pyi-work") packaging\livetranslate.spec
+    }
+}
+if (-not (Test-Path $Onedir)) { throw "onedir missing: $Onedir" }
+
+$Vpk = Join-Path $Tools "vpk.exe"
+if (-not (Test-Path $Vpk)) {
+    Write-Step "Install vpk"
+    Invoke-Checked "dotnet tool install vpk" { dotnet tool install vpk --tool-path $Tools --version 1.2.161 }
 }
 
 function Invoke-Pack {
-    param([string]$PackVersion, [string]$PackDir)
+    param([string]$PackVersion)
     Write-Step "vpk pack $PackVersion"
-    $packSw = [Diagnostics.Stopwatch]::StartNew()
+    Set-Content -LiteralPath (Join-Path $Onedir "release-id.txt") -Value $PackVersion -Encoding ascii
     $packArgs = @(
         "pack", "--yes", "--skip-updates",
         "--packId", "LiveTranslate",
         "--packTitle", "LiveTranslate",
         "--packAuthors", "TheDeathDragon",
         "--packVersion", $PackVersion,
-        "--packDir", $PackDir,
+        "--packDir", $Onedir,
         "--mainExe", "LiveTranslate.exe",
         "--channel", $Channel,
         "--runtime", "win-x64",
         "--outputDir", $Releases,
-        "--delta", "BestSpeed"
+        "--delta", "BestSpeed",
+        "--icon", (Join-Path $IconDir "app.ico"),
+        "--splashImage", (Join-Path $IconDir "splash.png"),
+        "--releaseNotes", $Notes
     )
     if ($Shortcuts) { $packArgs += @("--shortcuts", $Shortcuts) }
-    & $vpk @packArgs *>&1 | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "vpk pack $PackVersion failed" }
-    $packSw.Stop()
-    return [int]$packSw.Elapsed.TotalSeconds
+    Invoke-Checked "vpk pack $PackVersion" { & $Vpk @packArgs }
 }
 
-$packSeconds = Invoke-Pack $Version $onedir
-$deltaSeconds = 0
-if ($DeltaVersion) {
-    $marker = Join-Path $onedir "_internal\delta-marker.txt"
-    if (-not (Test-Path (Split-Path $marker))) {
-        $marker = Join-Path $onedir "delta-marker.txt"
-    }
-    Set-Content -LiteralPath $marker -Value "delta probe" -Encoding ascii
-    $deltaSeconds = Invoke-Pack $DeltaVersion $onedir
-}
+Invoke-Pack $Version
+if ($DeltaVersion) { Invoke-Pack $DeltaVersion }
 
-$lines = @()
-$lines += "channel=$Channel"
-$lines += "version=$Version"
-$lines += "delta_version=$DeltaVersion"
-$lines += ("onedir_bytes={0}" -f $onedirSize)
-$lines += ("onedir_human={0}" -f (Format-Bytes $onedirSize))
-$lines += "pyinstaller_seconds=$pyiSeconds"
-$lines += "vpk_pack_seconds=$packSeconds"
-$lines += "vpk_delta_seconds=$deltaSeconds"
-$lines += "releases:"
-Get-ChildItem -LiteralPath $Releases -File | Sort-Object Name | ForEach-Object {
-    $lines += ("  {0}`t{1}`t{2}" -f $_.Name, $_.Length, (Format-Bytes $_.Length))
-}
-$lines | Set-Content -LiteralPath $Summary -Encoding utf8
-Write-Host ($lines -join "`n")
-
-if ($Launch) {
-    Write-Step "Launching onedir exe for 20s"
-    $exe = Join-Path $onedir "LiveTranslate.exe"
-    $logDir = Join-Path $Tmp "smoke"
-    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-    $stdout = Join-Path $logDir "stdout.txt"
-    $stderr = Join-Path $logDir "stderr.txt"
-    foreach ($log in @($stdout, $stderr)) {
-        if (Test-Path $log) { Remove-Item -Force $log }
-    }
-    $proc = Start-Process -FilePath $exe -WorkingDirectory $onedir -PassThru `
-        -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline) {
-        if ($proc.HasExited) { break }
-        Start-Sleep -Seconds 1
-    }
-    $alive = -not $proc.HasExited
-    if ($alive) {
-        & taskkill.exe /PID $proc.Id /T /F | Out-Null
-        Start-Sleep -Seconds 1
-    }
-    $code = ""
-    if (-not $alive) { $code = "$($proc.ExitCode)" }
-    $launchLine = "launch_alive_20s=$alive exit=$code"
-    Add-Content -LiteralPath $Summary -Value $launchLine -Encoding utf8
-    Write-Host $launchLine
-}
-
-Write-Host "Summary: $Summary"
+Write-Step "Output in $Releases"
+Get-ChildItem -LiteralPath $Releases -File | Sort-Object Name |
+    ForEach-Object { "{0,-48} {1,8:N1} MB" -f $_.Name, ($_.Length / 1MB) }

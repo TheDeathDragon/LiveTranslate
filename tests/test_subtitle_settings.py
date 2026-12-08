@@ -111,3 +111,17 @@ def test_editing_line_emits_settings_changed(monkeypatch):
         k: v for k, v in before.items() if k != "font_size"
     }
     assert seen[-1]["lines"][1] == widget.get_settings()["lines"][1]
+
+
+def test_line_enable_toggle_keeps_card():
+    _app()
+    widget = SubtitleSettingsWidget()
+    widget.update_settings(_sample())
+    cards = list(widget._line_rows)
+    seen = []
+    widget.settings_changed.connect(seen.append)
+    widget._set_enabled(0, False)
+    _wait(400)
+    assert list(widget._line_rows) == cards
+    assert widget.get_settings()["lines"][0]["enabled"] is False
+    assert seen and seen[-1]["lines"][0]["enabled"] is False

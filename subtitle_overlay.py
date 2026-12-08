@@ -1,11 +1,15 @@
 import ctypes
+import html
 import os
+import sys
 
 import psutil
 from i18n import t, LANGUAGES
 from theme import crisp, migrate_style, overlay_tokens
-from PySide6.QtCore import QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath
+from PySide6.QtCore import (
+    Property, QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, Signal, Slot,
+)
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -49,8 +53,9 @@ _UI_FONT = "Segoe UI"
 _FADE = (0.0, 0.0, 0.22, 0.22, 0.38)
 
 
-def _escape(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+def _set_sheet(widget, sheet: str):
+    if widget.styleSheet() != sheet:
+        widget.setStyleSheet(sheet)
 
 
 def _blend(fg: str, bg: str, k: float) -> str:
@@ -179,9 +184,9 @@ class _Chip(QLabel):
         if tk is None:
             return
         src = t("asr_lang_auto") if self._src == "auto" else self._src
-        model = _escape(self._model)
+        model = html.escape(self._model, quote=False)
         self.setText(
-            f'<span style="color:{tk["text"]};">{_escape(src)} -&gt; {_escape(self._tgt)}</span>'
+            f'<span style="color:{tk["text"]};">{html.escape(src, quote=False)} -&gt; {html.escape(self._tgt, quote=False)}</span>'
             + (f'&nbsp;&nbsp;<span style="color:{tk["meta"]};">{model}</span>' if model else "")
         )
 
@@ -301,9 +306,9 @@ class MonitorBar(QWidget):
             self._ram_mb = self._proc.memory_info().rss / 1024 / 1024
         except Exception:
             pass
+        torch = sys.modules.get("torch")
         try:
-            import torch
-            if torch.cuda.is_available():
+            if torch is not None and torch.cuda.is_available():
                 self._gpu_text = f"{torch.cuda.memory_allocated() / 1024 / 1024:.0f} MB"
             else:
                 self._gpu_text = "N/A"
@@ -322,7 +327,7 @@ class MonitorBar(QWidget):
         dev = self._asr_device
         dev_color = tk["ok"] if "cuda" in dev.lower() else tk["meta"]
         self._device.setText(dev)
-        self._device.setStyleSheet(f"color: {dev_color}; background: transparent;")
+        _set_sheet(self._device, f"color: {dev_color}; background: transparent;")
         total = self._prompt_tokens + self._completion_tokens
         tok = f"{total / 1000:.1f}k" if total >= 1000 else str(total)
 
@@ -335,14 +340,53 @@ class MonitorBar(QWidget):
             symbol = "¥" if get_lang() == "zh" else "$"
             parts.append(f'<span style="color:{tk["cost"]};">{symbol}{self._cost:.4f}</span>')
         self._stats.setText("&nbsp;&nbsp;&nbsp;".join(parts))
-        self._stats.setStyleSheet("background: transparent;")
+        _set_sheet(self._stats, "background: transparent;")
         self._refresh_tooltip()
 
 
-class ChatMessage(QWidget):
-    def __init__(self, msg_id, timestamp, original, source_lang, asr_ms, overlay, parent=None):
+class _WrapLabel(QLabel):
+    """Selectable plain-text label; caches heightForWidth and recolors via palette without relayout."""
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.msg_id = msg_id
+        self._hfw = {}
+        self._fg = None
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+
+    def set_content(self, text: str, color: str):
+        if text != self.text():
+            self._hfw.clear()
+            self.setText(text)
+        if color != self._fg:
+            self._fg = color
+            pal = self.palette()
+            pal.setColor(QPalette.ColorRole.WindowText, QColor(color))
+            pal.setColor(QPalette.ColorRole.Text, QColor(color))
+            self.setPalette(pal)
+        self.setVisible(bool(text))
+
+    def color(self) -> str:
+        return self._fg
+
+    def setFont(self, font):
+        self._hfw.clear()
+        super().setFont(font)
+
+    def heightForWidth(self, w):
+        h = self._hfw.get(w)
+        if h is None:
+            if len(self._hfw) > 8:
+                self._hfw.clear()
+            h = self._hfw[w] = super().heightForWidth(w)
+        return h
+
+
+class ChatMessage(QWidget):
+    def __init__(self, msg_id, timestamp, original, source_lang, asr_ms, overlay, parent=None, *, tentative=False):
+        super().__init__(parent)
         self._overlay = overlay
         self._original = original
         self._translated = ""
@@ -350,27 +394,21 @@ class ChatMessage(QWidget):
         self._source_lang = source_lang
         self._asr_ms = asr_ms
         self._translate_ms = None
-        self._state = "pending"
+        self._state = "tentative" if tentative else "pending"
         self._partial = ""
         self._fade = 0.0
+        self._intro = 0.0
         self._hover = False
         self._stream_timer = None
 
         v = QVBoxLayout(self)
         v.setContentsMargins(14, 7, 14, 7)
         v.setSpacing(1)
-        self._main = QLabel()
-        self._main.setWordWrap(True)
-        self._main.setTextFormat(Qt.TextFormat.RichText)
+        self._main = _WrapLabel()
         v.addWidget(self._main)
         row = QHBoxLayout()
         row.setSpacing(10)
-        self._sub = QLabel()
-        self._sub.setWordWrap(True)
-        self._sub.setTextFormat(Qt.TextFormat.RichText)
-        for lbl in (self._main, self._sub):
-            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            lbl.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self._sub = _WrapLabel()
         row.addWidget(self._sub, 1)
         self._meta = QLabel()
         self._meta.setFont(crisp(QFont(_UI_FONT, 8)))
@@ -392,6 +430,23 @@ class ChatMessage(QWidget):
             self._fade = k
             self._render()
 
+    def _get_intro(self):
+        return self._intro
+
+    def _set_intro(self, k):
+        self._intro = k
+        self._render()
+
+    intro = Property(float, _get_intro, _set_intro)
+
+    def play_intro(self, duration=240):
+        anim = QPropertyAnimation(self, b"intro", self)
+        anim.setDuration(duration)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
     def apply_style(self):
         s = self._style
         self._main.setFont(crisp(QFont(s["translation_font_family"], s["translation_font_size"])))
@@ -399,27 +454,24 @@ class ChatMessage(QWidget):
         self._render()
 
     def _color(self, key):
-        return _blend(self._tk[key], self._tk["bg"], self._fade)
+        return _blend(self._tk[key], self._tk["bg"], max(self._fade, self._intro))
 
     def _render(self):
         tk = self._tk
-        orig = _escape(self._original)
+        orig = self._original
         text = self._partial if self._state == "streaming" else self._translated
-        if self._state == "pending":
-            main = f'<span style="color:{tk["meta"]};">...</span>'
-            sub = f'<span style="color:{self._color("dim")};">{orig}</span>'
+        main, main_color = text, self._color("text")
+        sub, sub_color = orig, self._color("dim")
+        if self._state == "tentative":
+            main, sub_color = "", self._color("meta")
+        elif self._state == "pending":
+            main, main_color = "...", tk["meta"]
         elif self._state == "same":
-            main = f'<span style="color:{self._color("text")};">{orig}</span>'
-            sub = ""
+            main, sub = orig, ""
         elif text.startswith("[") and text.endswith("]"):
-            main = f'<span style="color:{tk["error"]};">{_escape(text[1:-1])}</span>'
-            sub = f'<span style="color:{self._color("dim")};">{orig}</span>'
-        else:
-            main = f'<span style="color:{self._color("text")};">{_escape(text)}</span>'
-            sub = f'<span style="color:{self._color("dim")};">{orig}</span>'
-        self._main.setText(main)
-        self._sub.setText(sub)
-        self._sub.setVisible(bool(sub))
+            main, main_color = text[1:-1], tk["error"]
+        self._main.set_content(main, main_color)
+        self._sub.set_content(sub, sub_color)
         self._render_meta()
 
     def _render_meta(self):
@@ -431,7 +483,7 @@ class ChatMessage(QWidget):
         if self._translate_ms:
             bits.append(f"TL {self._translate_ms:.0f}ms")
         self._meta.setText("  ".join(bits))
-        self._meta.setStyleSheet(f"color: {self._tk['meta']}; background: transparent;")
+        _set_sheet(self._meta, f"color: {self._tk['meta']}; background: transparent;")
 
     def enterEvent(self, e):
         self._hover = True
@@ -440,6 +492,13 @@ class ChatMessage(QWidget):
     def leaveEvent(self, e):
         self._hover = False
         self._render_meta()
+
+    def set_tentative(self, text: str):
+        self._original = text
+        self._translated = ""
+        self._partial = ""
+        self._state = "tentative"
+        self._render()
 
     def update_streaming(self, partial_text: str):
         self._partial = partial_text
@@ -513,6 +572,7 @@ class SubtitleOverlay(QWidget):
     add_message_signal = Signal(int, str, str, str, float)
     update_translation_signal = Signal(int, str, float)
     update_streaming_signal = Signal(int, str)
+    update_tentative_signal = Signal(str)
     clear_signal = Signal()
     update_monitor_signal = Signal(float, float, object)
     update_stats_signal = Signal(int, int, int, int, float)
@@ -534,15 +594,14 @@ class SubtitleOverlay(QWidget):
     anki_requested = Signal(str, str, str, str)
     notice_signal = Signal(str, str, bool)
 
-    def __init__(self, config=None):
+    def __init__(self):
         super().__init__()
-        self._config = config
         self._messages = {}
+        self._tentative = None
         self._max_messages = 50
         self._options = {"topmost": True, "click_through": False, "auto_scroll": True, "taskbar": False}
         self._compact = False
         self._running = False
-        self._subtitle_on = False
         self._models = []
         self._model_index = 0
         self._src = "auto"
@@ -561,6 +620,7 @@ class SubtitleOverlay(QWidget):
         self.add_message_signal.connect(self._on_add_message)
         self.update_translation_signal.connect(self._on_update_translation)
         self.update_streaming_signal.connect(self._on_update_streaming)
+        self.update_tentative_signal.connect(self._on_update_tentative)
         self.clear_signal.connect(self._on_clear)
         self.update_monitor_signal.connect(self._on_update_monitor)
         self.update_stats_signal.connect(self._on_update_stats)
@@ -637,6 +697,14 @@ class SubtitleOverlay(QWidget):
 
         self._ct_timer = QTimer(self)
         self._ct_timer.timeout.connect(self._check_click_through)
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.setInterval(16)
+        self._scroll_timer.timeout.connect(self._animate_scroll)
+        self._scroll_anim = QPropertyAnimation(self._scroll.verticalScrollBar(), b"value", self)
+        self._scroll_anim.setDuration(220)
+        self._scroll_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._style = None
         self.apply_style(DEFAULT_STYLE)
         self._update_empty()
 
@@ -687,11 +755,11 @@ class SubtitleOverlay(QWidget):
             self._pos_save_timer.start()
 
     def _update_empty(self):
-        has = bool(self._messages)
+        has = bool(self._messages) or self._tentative is not None
         self._empty.setVisible(not has)
         if not has:
             self._empty.setText(t("ov_listening") if self._running else t("ov_paused"))
-            self._empty.setStyleSheet(f"color: {self._tk['meta']}; background: transparent;")
+            _set_sheet(self._empty, f"color: {self._tk['meta']}; background: transparent;")
 
     def _show_chip_menu(self):
         menu = _menu(self, radio=True)
@@ -803,7 +871,6 @@ class SubtitleOverlay(QWidget):
         self._update_empty()
 
     def set_subtitle_checked(self, checked: bool):
-        self._subtitle_on = checked
         self._sub_btn.set_active(checked)
 
     def toggle_mode(self):
@@ -860,14 +927,20 @@ class SubtitleOverlay(QWidget):
     def _on_add_message(self, msg_id, timestamp, original, source_lang, asr_ms):
         msg = ChatMessage(msg_id, timestamp, original, source_lang, asr_ms, self)
         self._messages[msg_id] = msg
-        self._msg_layout.insertWidget(self._msg_layout.count() - 2, msg)
+        if self._tentative is not None:
+            insert_at = self._msg_layout.indexOf(self._tentative)
+        else:
+            insert_at = self._msg_layout.count() - 2
+            if self.isVisible():
+                msg.play_intro()
+        self._msg_layout.insertWidget(insert_at, msg)
         while len(self._messages) > self._max_messages:
             old = self._messages.pop(min(self._messages))
             self._msg_layout.removeWidget(old)
             old.deleteLater()
         self._refresh_fade()
         self._update_empty()
-        QTimer.singleShot(30, self._scroll_to_bottom)
+        self._schedule_scroll()
 
     def _refresh_fade(self):
         ids = sorted(self._messages, reverse=True)
@@ -879,13 +952,39 @@ class SubtitleOverlay(QWidget):
         msg = self._messages.get(msg_id)
         if msg:
             msg.set_translation(translated, translate_ms)
-            QTimer.singleShot(30, self._scroll_to_bottom)
+            self._schedule_scroll()
 
     def _on_update_streaming(self, msg_id, partial_text):
         msg = self._messages.get(msg_id)
         if msg:
             msg.update_streaming(partial_text)
-            QTimer.singleShot(30, self._scroll_to_bottom)
+            self._schedule_scroll()
+
+    def _remove_tentative(self):
+        msg = self._tentative
+        self._tentative = None
+        if msg is None:
+            return
+        self._msg_layout.removeWidget(msg)
+        msg.deleteLater()
+        self._update_empty()
+
+    @Slot(str)
+    def _on_update_tentative(self, text: str):
+        text = (text or "").strip()
+        if not text:
+            self._remove_tentative()
+            return
+        if self._tentative is None:
+            msg = ChatMessage(-1, "", text, "", 0.0, self, tentative=True)
+            self._tentative = msg
+            self._msg_layout.insertWidget(self._msg_layout.indexOf(self._empty), msg)
+            if self.isVisible():
+                msg.play_intro()
+        else:
+            self._tentative.set_tentative(text)
+        self._update_empty()
+        self._schedule_scroll()
 
     @Slot()
     def _on_clear(self):
@@ -893,12 +992,38 @@ class SubtitleOverlay(QWidget):
             self._msg_layout.removeWidget(msg)
             msg.deleteLater()
         self._messages.clear()
+        self._remove_tentative()
         self._update_empty()
         self.cleared.emit()
+
+    def _schedule_scroll(self):
+        if self._options["auto_scroll"] and not self._scroll_timer.isActive():
+            self._scroll_timer.start()
+
+    def _animate_scroll(self):
+        if not self._options["auto_scroll"]:
+            return
+        sb = self._scroll.verticalScrollBar()
+        target = sb.maximum()
+        anim = self._scroll_anim
+        if anim.state() == QPropertyAnimation.State.Running:
+            if anim.endValue() == target:
+                return
+            anim.stop()
+        if sb.value() == target:
+            return
+        if not self.isVisible():
+            sb.setValue(target)
+            return
+        start = max(sb.value(), target - self._scroll.viewport().height())
+        anim.setStartValue(start)
+        anim.setEndValue(target)
+        anim.start()
 
     def _scroll_to_bottom(self):
         if not self._options["auto_scroll"]:
             return
+        self._scroll_anim.stop()
         sb = self._scroll.verticalScrollBar()
         sb.setValue(sb.maximum())
 
@@ -908,6 +1033,8 @@ class SubtitleOverlay(QWidget):
         if "font_family" in s and "original_font_family" not in style:
             s["original_font_family"] = s["font_family"]
             s["translation_font_family"] = s["font_family"]
+        if s == self._style:
+            return
         tk = overlay_tokens(s)
         self._style, self._tk = s, tk
         self.setWindowOpacity(s["window_opacity"] / 100.0)
@@ -926,6 +1053,8 @@ class SubtitleOverlay(QWidget):
         self._monitor.apply_tokens(tk)
         for msg in self._messages.values():
             msg.apply_style()
+        if self._tentative is not None:
+            self._tentative.apply_style()
         self._update_empty()
         self.update()
 
@@ -977,6 +1106,9 @@ class SubtitleOverlay(QWidget):
 
     def update_streaming(self, msg_id, partial_text):
         self.update_streaming_signal.emit(msg_id, partial_text)
+
+    def update_tentative(self, text: str):
+        self.update_tentative_signal.emit(text or "")
 
     def update_monitor(self, rms, vad_conf, mic_rms=None):
         self.update_monitor_signal.emit(rms, vad_conf, mic_rms)

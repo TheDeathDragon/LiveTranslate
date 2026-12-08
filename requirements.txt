@@ -14,6 +14,9 @@ PyAudioWPatch>=0.2.12
 
 # ASR engines
 faster-whisper>=1.0.0
+# Torch-free ASR. The PyPI wheel is CPU. CUDA and DirectML are used only when that build is installed.
+sherpa-onnx==2.0.3
+onnxruntime==1.32.0
 funasr>=1.3.28
 omegaconf>=2.3.0
 kaldiio>=2.18.0
@@ -27,6 +30,9 @@ six>=1.16.0
 sentencepiece>=0.2.0
 tiktoken>=0.7.0
 transformers>=4.40.0
+
+# Incremental ASR sentence splitting
+yasbd-lib>=1.0,<2.0
 
 # VAD (bundles the Silero v5 model in the wheel — no GitHub/torch.hub download)
 silero-vad>=5.0

@@ -15,7 +15,7 @@ def qapp():
 
 @pytest.fixture
 def ov(qapp):
-    w = SubtitleOverlay({})
+    w = SubtitleOverlay()
     yield w
     w.close()
     w.deleteLater()
@@ -103,6 +103,29 @@ def test_apply_style_schemes(ov):
             ov.apply_style({"scheme": scheme, "overlay_mode": mode, "bg_color": "#ffffff"})
     ov.apply_style({"preset": "light"})
     assert ov._tk["is_dark"] is False
+
+
+def test_update_tentative_is_one_pending_line(ov):
+    ov.update_tentative("hello there")
+    msg = ov._tentative
+    assert msg is not None
+    assert msg._state == "tentative"
+    assert not msg._main.isVisible()
+    assert "hello there" in msg._sub.text()
+    assert msg._sub.color() == ov._tk["meta"]
+    assert "..." not in msg._main.text()
+    ov._on_add_message(1, "t", "done sentence", "en", 10.0)
+    assert ov._msg_layout.indexOf(msg) > ov._msg_layout.indexOf(ov._messages[1])
+    ov.update_tentative("there")
+    assert ov._tentative is msg
+    assert "there" in msg._sub.text()
+    assert "hello" not in msg._sub.text()
+    ov.update_tentative("")
+    assert ov._tentative is None
+    ov.update_tentative("again")
+    ov._on_clear()
+    assert ov._tentative is None
+    assert ov._messages == {}
 
 
 def test_anki_request_uses_selection(ov):

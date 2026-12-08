@@ -1,3 +1,4 @@
+import sys
 import logging
 import multiprocessing as mp
 import threading
@@ -5,7 +6,19 @@ import time
 import uuid
 from multiprocessing.connection import Connection
 
+import asr_worker
 from asr_worker import worker_main
+
+
+def _start_without_gui_main(process) -> None:
+    """Spawn re-imports __main__ in the child; point it at asr_worker so the worker skips torch and Qt."""
+    main_module = sys.modules.get("__main__")
+    sys.modules["__main__"] = asr_worker
+    try:
+        process.start()
+    finally:
+        if main_module is not None:
+            sys.modules["__main__"] = main_module
 
 log = logging.getLogger("LiveTranslate.ASRClient")
 
@@ -72,7 +85,7 @@ class ASRClient:
                 name=name,
             )
             process.daemon = True
-            process.start()
+            _start_without_gui_main(process)
             child_conn.close()
             self._conn = parent_conn
             self._process = process

@@ -1,33 +1,14 @@
 """Install layout for a Velopack build.
 
-Velopack replaces ``%LocalAppData%\\LiveTranslate\\current`` on every update.
-Writable files (models, logs, transcripts, settings) belong in the sibling
-``data`` directory, which the installer does not replace.
-
-Read-only files shipped inside the PyInstaller folder stay on ``bundle_dir()``.
-Nothing in the running app calls these helpers yet. Switch these sites when
-wiring the frozen layout:
-
-- ``model_manager.py`` ``APP_DIR`` / ``MODELS_DIR`` and ``_custom_whisper_path``
-  (relative model paths and the cache root) -> ``models_dir()`` / ``app_data_dir()``
-- ``main.py`` ``setup_logging`` logs directory -> ``logs_dir()``
-- ``main.py`` transcript writer directory -> ``transcripts_dir()``
-- ``control_panel.py`` ``SETTINGS_FILE`` -> ``settings_path()``
-- ``control_panel.py`` ``_open_transcripts_folder`` -> ``transcripts_dir()``
-- ``main.py`` ``load_config`` -> ``bundle_dir() / "config.yaml"``
-- ``i18n.py`` ``_dir`` -> ``bundle_dir() / "i18n"``
-- ``dialogs.py`` ``_I18N_DIR`` -> ``bundle_dir() / "i18n"``
-- ``subtitle_settings.py`` ``_PROJECT_DIR`` (relative background images) -> ``bundle_dir()``
-- ``subtitle_window.py`` ``_resolve_image_path`` -> ``bundle_dir()``
-
-``asr_funasr_nano.py`` keeps ``funasr_nano`` beside the module via ``__file__``;
-PyInstaller collects that package, so it does not need ``app_data_dir()``.
+Velopack replaces the ``current`` folder on every update, so writable files
+(models, logs, transcripts, settings) live in the sibling ``data`` directory.
+Read-only files shipped with the app come from ``bundle_dir()``. In a dev
+checkout every helper resolves to the repo directory.
 """
 
 import sys
 from pathlib import Path
 
-APP_ID = "LiveTranslate"
 _DATA_DIR_NAME = "data"
 _CURRENT_DIR_NAME = "current"
 
@@ -87,3 +68,22 @@ def transcripts_dir() -> Path:
 
 def settings_path() -> Path:
     return app_data_dir() / "user_settings.json"
+
+
+def app_version() -> str:
+    """Packed version from ``release-id.txt`` beside the exe; empty in a dev checkout."""
+    if not is_frozen():
+        return ""
+    try:
+        return (Path(sys.executable).resolve().parent / "release-id.txt").read_text("ascii").strip()
+    except OSError:
+        return ""
+
+
+def uninstaller() -> Path | None:
+    """Velopack ``Update.exe`` of this install, or None outside one."""
+    root = install_root()
+    if root is None or Path(sys.executable).resolve().parent.name.lower() != _CURRENT_DIR_NAME:
+        return None
+    exe = root / "Update.exe"
+    return exe if exe.is_file() else None

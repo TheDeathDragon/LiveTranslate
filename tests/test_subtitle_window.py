@@ -4,10 +4,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QCoreApplication
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from subtitle_window import SubtitleWindow
+from subtitle_window import TENTATIVE_SENTENCE_ID, SubtitleWindow
 
 
 @pytest.fixture(scope="module")
@@ -21,6 +22,7 @@ def qapp():
 def _window(qapp):
     win = SubtitleWindow({"auto_hide_timeout": 0, "sentences": 1})
     win._min_display_ms = 0
+    win._refresh_timer.setInterval(0)
     return win
 
 
@@ -104,3 +106,149 @@ def test_translation_arriving_before_original_is_kept(qapp):
     assert win._sentences[0]["original"] == "later"
     assert win._sentences[0]["translations"]["zh"] == "先到"
     assert win._text_widgets[1]._text == "先到"
+
+
+def test_tentative_id_stays_on_the_original_line(qapp):
+    win = _window(qapp)
+    win.upsert_original(TENTATIVE_SENTENCE_ID, "partial words")
+    _pump(qapp)
+    assert win._text_widgets[0]._text == "partial words"
+    assert win._text_widgets[1]._text == ""
+
+    win.upsert_original(1, "hello")
+    _pump(qapp)
+    assert [s["id"] for s in win._sentences] == [1, TENTATIVE_SENTENCE_ID]
+    assert win._text_widgets[0]._text == "hello | partial words"
+    assert "partial" not in win._text_widgets[1]._text
+
+    win.upsert_original(TENTATIVE_SENTENCE_ID, "words")
+    _pump(qapp)
+    assert win._text_widgets[0]._text == "hello | words"
+
+    win.upsert_original(TENTATIVE_SENTENCE_ID, "")
+    _pump(qapp)
+    assert [s["id"] for s in win._sentences] == [1]
+    assert win._text_widgets[0]._text == "hello"
+
+
+def _animated_window(qapp, duration=60):
+    lines = [
+        {"type": "original", "entry_animation": "fade", "exit_animation": "fade", "animation_duration": duration},
+        {"type": "translation", "lang": "zh", "entry_animation": "slide_up", "exit_animation": "slide_up",
+         "animation_duration": duration},
+    ]
+    win = SubtitleWindow({"auto_hide_timeout": 0, "sentences": 1, "lines": lines})
+    win._min_display_ms = 0
+    win._refresh_timer.setInterval(0)
+    return win
+
+
+def test_streaming_partials_do_not_restart_animations(qapp):
+    win = _animated_window(qapp)
+    win.upsert_original(1, "hello")
+    win.update_translation(1, "zh", "你")
+    _pump(qapp)
+    QTest.qWait(150)
+    orig, tl = win._text_widgets
+    assert orig._anim_kind is None and tl._anim_kind is None
+
+    for partial in ("你好", "你好，世", "你好，世界"):
+        win.update_translation(1, "zh", partial)
+        _pump(qapp)
+        assert tl._anim_kind is None
+        assert tl._content_opacity_val == 1.0
+        assert orig._anim_kind is None
+    assert tl._text == "你好，世界"
+
+
+def test_new_sentence_exits_once_then_enters(qapp):
+    win = _animated_window(qapp)
+    win.upsert_original(1, "first")
+    _pump(qapp)
+    QTest.qWait(150)
+    orig = win._text_widgets[0]
+
+    win.upsert_original(2, "second")
+    _pump(qapp)
+    assert orig._anim_kind == "out"
+    group = orig._anim_group
+    win.upsert_original(TENTATIVE_SENTENCE_ID, "more")
+    _pump(qapp)
+    assert orig._anim_group is group
+    QTest.qWait(200)
+    assert orig._text == "second | more"
+    assert orig._anim_kind is None
+    assert orig._content_opacity_val == 1.0
+
+
+def test_tentative_growth_updates_in_place(qapp):
+    win = _animated_window(qapp)
+    win.upsert_original(TENTATIVE_SENTENCE_ID, "partial")
+    _pump(qapp)
+    QTest.qWait(150)
+    orig = win._text_widgets[0]
+    win.upsert_original(TENTATIVE_SENTENCE_ID, "partial words")
+    _pump(qapp)
+    assert orig._anim_kind is None
+    win.upsert_original(1, "partial words done.")
+    _pump(qapp)
+    assert orig._anim_kind is None
+    win.upsert_original(TENTATIVE_SENTENCE_ID, "")
+    _pump(qapp)
+    assert orig._anim_kind is None
+    assert orig._text == "partial words done."
+
+
+def test_streaming_partials_are_coalesced(qapp, monkeypatch):
+    win = SubtitleWindow({"auto_hide_timeout": 0, "sentences": 1})
+    win._min_display_ms = 0
+    win.upsert_original(1, "hello")
+    _pump(qapp)
+    tw = win._text_widgets[1]
+    calls = []
+    real = tw.set_text
+    monkeypatch.setattr(tw, "set_text", lambda text, animate=True: (calls.append(text), real(text, animate)))
+
+    text = ""
+    for ch in "streaming partial translation":
+        text += ch
+        win.update_translation(1, "zh", text)
+        _pump(qapp)
+    assert len(calls) <= 1
+    QTest.qWait(120)
+    assert len(calls) <= 2
+    assert tw._text == text
+
+
+def test_new_sentence_renders_without_waiting(qapp):
+    win = SubtitleWindow({"auto_hide_timeout": 0, "sentences": 1})
+    win._min_display_ms = 0
+    win.upsert_original(1, "hello")
+    win.update_translation(1, "zh", "partial")
+    win.upsert_original(2, "next")
+    assert win._text_widgets[0]._text == "next"
+    assert not win._refresh_timer.isActive()
+
+
+def test_split_text_wraps_within_width(qapp):
+    win = _window(qapp)
+    tw = win._text_widgets[0]
+    text = "This is a fairly long subtitle line that needs to wrap across several lines " * 3
+    lines = tw.split_text(text)
+    assert len(lines) > 1
+    assert " ".join(lines).split() == text.split()
+    fm = QFontMetrics(tw._font)
+    assert all(fm.horizontalAdvance(line) <= tw.width() for line in lines)
+
+
+def test_dpr_change_drops_text_cache(qapp):
+    from PySide6.QtCore import QEvent
+
+    win = _window(qapp)
+    win.upsert_original(1, "hello")
+    _pump(qapp)
+    tw = win._text_widgets[0]
+    tw._render_text_pixmap()
+    assert tw._text_cache is not None
+    QCoreApplication.sendEvent(tw, QEvent(QEvent.Type.DevicePixelRatioChange))
+    assert tw._text_cache is None

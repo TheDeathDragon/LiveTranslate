@@ -1,0 +1,28 @@
+# Torch-free runtime. Packaging can install this instead of requirements.txt.
+# PyTorch, FunASR, and transformers are intentionally absent.
+numpy>=1.24.0,<2.3
+PyYAML>=6.0
+httpx>=0.28.0
+truststore>=0.9
+openai>=1.0.0
+psutil>=5.9.0
+
+# Audio capture (Windows WASAPI loopback)
+PyAudioWPatch>=0.2.12
+
+# Torch-free ASR and VAD
+sherpa-onnx==2.0.3
+onnxruntime==1.32.0
+
+# Model hubs used by the sherpa downloader
+huggingface_hub>=0.20.0
+
+# Incremental ASR sentence splitting
+yasbd-lib>=1.0,<2.0
+
+# UI (Fluent widgets live in requirements-ui.txt, installed with --no-deps)
+PySide6-Essentials>=6.12,<6.13
+darkdetect>=0.8
+pywin32>=306
+
+velopack==1.2.161

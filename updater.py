@@ -22,9 +22,7 @@ class UpdateInfo:
     channel: str
     size: int = 0
     notes_markdown: str = ""
-    is_downgrade: bool = False
     filename: str = ""
-    package_id: str = ""
     raw: object | None = None
 
 
@@ -123,11 +121,37 @@ def check_for_update(channel: str = _DEFAULT_CHANNEL) -> UpdateInfo | None:
         channel=channel,
         size=int(asset.Size or 0),
         notes_markdown=str(asset.NotesMarkdown or ""),
-        is_downgrade=bool(found.IsDowngrade),
         filename=str(asset.FileName or ""),
-        package_id=str(asset.PackageId or ""),
         raw=found,
     )
+
+
+def update_plan(info: UpdateInfo) -> str:
+    """``delta <files>`` when Velopack will patch, else ``full <nupkg>``.
+
+    A finished delta update still leaves a reconstructed full nupkg in
+    ``packages``. This line is the choice made before that download.
+    """
+    raw = info.raw
+    names: list[str] = []
+    base = ""
+    if raw is not None:
+        base_asset = getattr(raw, "BaseRelease", None)
+        if base_asset is not None:
+            base = str(getattr(base_asset, "FileName", "") or "")
+        deltas = getattr(raw, "DeltasToTarget", None) or []
+        for item in deltas:
+            name = str(getattr(item, "FileName", "") or "")
+            if name:
+                names.append(name)
+    if names:
+        text = "delta " + ",".join(names)
+        if base:
+            text += " base " + base
+        return text
+    if info.filename:
+        return "full " + info.filename
+    return "full"
 
 
 def handle_cli(argv: list[str] | None = None) -> bool:
@@ -139,6 +163,8 @@ def handle_cli(argv: list[str] | None = None) -> bool:
         return False
     info = check_for_update()
     print(info.version if info else "none", flush=True)
+    if info is not None:
+        print(update_plan(info), flush=True)
     if apply and info is not None:
         download_and_apply(info)
     return True

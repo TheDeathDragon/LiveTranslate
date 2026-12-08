@@ -37,6 +37,33 @@ def test_frozen_install_keeps_data_outside_current(tmp_path, monkeypatch):
     assert (root / "data" / "models").is_dir()
 
 
+def test_frozen_install_reports_version_and_uninstaller(tmp_path, monkeypatch):
+    root = tmp_path / "LiveTranslate"
+    exe = root / "current" / "LiveTranslate.exe"
+    exe.parent.mkdir(parents=True)
+    (exe.parent / "release-id.txt").write_text("0.2.0\n", encoding="ascii")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+
+    assert paths.app_version() == "0.2.0"
+    assert paths.uninstaller() is None
+    (root / "Update.exe").write_bytes(b"")
+    assert paths.uninstaller() == root / "Update.exe"
+
+
+def test_dev_and_onedir_have_no_uninstaller(tmp_path, monkeypatch):
+    assert paths.app_version() == ""
+    assert paths.uninstaller() is None
+    exe = tmp_path / "LiveTranslate" / "LiveTranslate.exe"
+    exe.parent.mkdir()
+    (tmp_path / "Update.exe").write_bytes(b"")
+    (exe.parent / "Update.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    assert paths.app_version() == ""
+    assert paths.uninstaller() is None
+
+
 def test_frozen_onedir_keeps_data_next_to_the_exe(tmp_path, monkeypatch):
     exe_dir = tmp_path / "LiveTranslate"
     exe = exe_dir / "LiveTranslate.exe"
@@ -238,7 +265,9 @@ def test_handle_cli_prints_pending_version(monkeypatch, capsys):
         lambda channel="stable": updater.UpdateInfo("1.0.1", channel),
     )
     assert updater.handle_cli(["LiveTranslate.exe", "--check-update"]) is True
-    assert capsys.readouterr().out.strip() == "1.0.1"
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0] == "1.0.1"
+    assert lines[1] == "full"
 
 
 def test_handle_cli_apply_downloads_when_a_release_exists(monkeypatch, capsys):
@@ -248,11 +277,62 @@ def test_handle_cli_apply_downloads_when_a_release_exists(monkeypatch, capsys):
     monkeypatch.setattr(updater, "download_and_apply", lambda found, progress=None: applied.setdefault("info", found))
     assert updater.handle_cli(["LiveTranslate.exe", "--apply-update"]) is True
     assert applied["info"] is info
-    assert capsys.readouterr().out.strip() == "1.0.1"
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0] == "1.0.1"
+    assert lines[1] == "full"
 
 
 def test_handle_cli_ignores_a_normal_launch():
     assert updater.handle_cli(["LiveTranslate.exe"]) is False
+
+
+def test_update_plan_names_delta_files():
+    class Asset:
+        def __init__(self, filename):
+            self.FileName = filename
+
+    info = updater.UpdateInfo(
+        "0.1.1",
+        "stable",
+        filename="LiveTranslate-0.1.1-full.nupkg",
+        raw=type(
+            "Raw",
+            (),
+            {
+                "BaseRelease": Asset("LiveTranslate-0.1.0-full.nupkg"),
+                "DeltasToTarget": [Asset("LiveTranslate-0.1.1-delta.nupkg")],
+            },
+        )(),
+    )
+    assert updater.update_plan(info) == (
+        "delta LiveTranslate-0.1.1-delta.nupkg base LiveTranslate-0.1.0-full.nupkg"
+    )
+
+
+def test_dev_layout_uses_the_repo_directory():
+    import i18n
+    import model_manager
+
+    root = Path(paths.__file__).resolve().parent
+    assert model_manager.APP_DIR == root
+    assert model_manager.MODELS_DIR == root / "models"
+    assert model_manager.MODELS_DIR == paths.models_dir()
+    assert i18n._dir == paths.bundle_dir() / "i18n"
+
+
+def test_settings_changelog_and_images_follow_bundle_dir(monkeypatch, tmp_path):
+    import changelog
+    import control_panel
+    import subtitle_window
+
+    assert control_panel.SETTINGS_FILE == paths.settings_path()
+    assert changelog.changelog_path("zh").parent == paths.bundle_dir() / "i18n"
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "bg.png").write_bytes(b"png")
+    monkeypatch.setattr(paths, "bundle_dir", lambda: bundle)
+    assert subtitle_window._resolve_image_path("bg.png") == str(bundle / "bg.png")
+    assert subtitle_window._resolve_image_path("") == ""
 
 
 def test_bootstrap_is_a_noop_without_velopack(monkeypatch):
