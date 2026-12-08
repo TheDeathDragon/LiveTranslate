@@ -224,7 +224,9 @@ def apply_palette(dark: bool):
     app = QApplication.instance()
     if app is None:
         return
-    app.setStyle("Fusion")
+    # Replacing the QStyle under widgets that have style sheets leaves them with a freed style (crash on accent change).
+    if app.style().name().lower() != "fusion":
+        app.setStyle("Fusion")
     pal = QPalette()
     if dark:
         base, alt, text, window, button = "#1f1f1f", "#2b2b2b", "#e8e8e8", "#202020", "#2d2d2d"

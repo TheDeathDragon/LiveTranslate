@@ -1,6 +1,9 @@
+import importlib.util
 import logging
 import gc
 import os
+import sys
+import types
 
 import numpy as np
 
@@ -15,6 +18,25 @@ PAD_SECONDS_ENV = "LIVETRANS_WHISPER_PAD_SECONDS"
 LANGUAGE_NAMES = {**LANGUAGE_DISPLAY, "auto": "auto"}
 
 
+_COMPUTE_FALLBACK = ("int8_float16", "float16", "int8_float32", "int8", "float32")
+
+
+def _supported_compute_type(device, device_index, compute_type):
+    try:
+        import ctranslate2
+
+        supported = ctranslate2.get_supported_compute_types(device, device_index)
+    except Exception:
+        return compute_type
+    if compute_type in supported or compute_type in ("auto", "default"):
+        return compute_type
+    for candidate in _COMPUTE_FALLBACK:
+        if candidate in supported:
+            log.info(f"{device}:{device_index} has no {compute_type}; using {candidate}")
+            return candidate
+    return compute_type
+
+
 class ASREngine:
     def __init__(
         self,
@@ -26,8 +48,12 @@ class ASREngine:
         download_root=None,
         pad_seconds=None,
     ):
+        if "av" not in sys.modules and importlib.util.find_spec("av") is None:
+            # faster_whisper imports PyAV only to decode files; we always pass arrays.
+            sys.modules.setdefault("av", types.ModuleType("av"))
         from faster_whisper import WhisperModel
 
+        compute_type = _supported_compute_type(device, device_index, compute_type)
         self.language = language if language != "auto" else None
         self._model = WhisperModel(
             model_size,

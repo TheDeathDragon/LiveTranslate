@@ -328,7 +328,7 @@ def test_imports_without_torch_and_sherpa_is_selectable(monkeypatch):
                 os.environ[key] = value
 
 
-def test_missing_faster_whisper_hides_whisper(monkeypatch):
+def test_missing_faster_whisper_offers_download(monkeypatch):
     from PySide6.QtWidgets import QApplication
 
     import control_panel
@@ -357,8 +357,15 @@ def test_missing_faster_whisper_hides_whisper(monkeypatch):
         },
     )
     try:
-        assert panel._asr_engine.findData("whisper") < 0
-        assert panel._asr_engine.findData("sherpa") >= 0
+        index = panel._asr_engine.findData("whisper")
+        assert index >= 0
+        assert panel._asr_engine.itemText(index) == panel._whisper_engine_label()
+        assert panel._engine() == "sherpa"
+        offered = []
+        monkeypatch.setattr(panel, "_install_whisper_runtime", lambda: offered.append(True) or False)
+        panel._asr_engine.setCurrentIndex(index)
+        QApplication.processEvents()
+        assert offered == [True]
         assert panel._engine() == "sherpa"
     finally:
         panel.close()

@@ -1,12 +1,13 @@
 # Changelog
 
 ## 2026-12-08
-- New interface: the settings window, overlay and subtitle settings use a Fluent design with light and dark themes, accent colors and 11 overlay color schemes; the overlay shows the translation above the original, fades new messages in and scrolls smoothly
+- New interface: the settings window, overlay, subtitle settings and every dialog share one Fluent design with light and dark themes, accent colors and 11 overlay color schemes; the overlay shows the translation above the original, fades new messages in and scrolls smoothly
 - Windows installer: run Setup.exe to install, no Python needed; Settings > System checks for updates and applies delta upgrades, and models, settings and transcripts survive updates
 - Simpler first run: after the speech models download you pick an online API or a local model, and proxy options stay folded away
 - sherpa-onnx SenseVoice is the default speech engine: no PyTorch, smaller, faster to start, CPU only; FunASR SenseVoice users are migrated automatically
 - Steadier live subtitles: incremental recognition uses LocalAgreement, so only text two passes agree on is shown and translated; finished sentences are no longer split at commas
 - Current API shapes: DeepSeek retired deepseek-chat and deepseek-reasoner, so saved entries move to deepseek-flash with thinking off; OpenAI GPT-5 models get reasoning turned off and use max_completion_tokens
+- Whisper on demand: Whisper works in the installer without PyTorch; the first time you pick it, LiveTranslate checks your GPU, downloads the CUDA build on NVIDIA GPUs (CPU build otherwise) and suggests a model that fits your VRAM
 - Local translation models: one click downloads llama.cpp and a translation model for free offline translation without an API key; choose Tencent Hy-MT3 1.8B (default) or 7B, HY-MT1.5, GalTransl, or Sakura 14B v2.0 (Japanese to Chinese only, non-commercial license)
 - OBS browser source: add a browser source in OBS to show live subtitles styled like the subtitle window
 - Stable subtitle mode (#54): show only complete final translations without live partial updates

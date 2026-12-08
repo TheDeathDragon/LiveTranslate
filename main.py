@@ -1,5 +1,6 @@
 """LiveTranslate entry point: loopback capture -> VAD -> ASR worker -> LLM translation -> overlay."""
 
+import atexit
 import sys
 import signal
 import logging
@@ -38,6 +39,9 @@ from model_manager import (
 
 # Set cache env BEFORE importing torch so TORCH_HOME is respected
 apply_cache_env()
+import asr_runtime
+
+asr_runtime.activate()
 
 import os
 
@@ -63,7 +67,7 @@ from translator import (
 )
 from transcript_writer import TranscriptWriter
 
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtCore import QEventLoop, QTimer
 
@@ -86,6 +90,7 @@ from dialogs import (
     _ModelLoadDialog,
 )
 from i18n import t, set_lang, LANGUAGES, COMMON_LANG_CODES
+import ui_kit
 from paths import bundle_dir, logs_dir, transcripts_dir
 
 _NO_PENDING = object()
@@ -897,7 +902,7 @@ class LiveTranslateApp:
                 self._overlay.update_asr_device(
                     f"{restored_name} [{old_state.get('device_label', old_state['device'])}]"
                 )
-            QMessageBox.warning(
+            ui_kit.message(
                 parent,
                 t("error_title"),
                 t("error_load_asr").format(
@@ -906,6 +911,7 @@ class LiveTranslateApp:
                         f"{t('asr_restore_succeeded')}"
                     )
                 ),
+                t("btn_ok"),
             )
             log.info(
                 f"Previous ASR worker restored: "
@@ -919,11 +925,7 @@ class LiveTranslateApp:
                 f"{error}\n"
                 f"{t('asr_restore_failed').format(error=restore_error[0])}"
             )
-        QMessageBox.warning(
-            parent,
-            t("error_title"),
-            t("error_load_asr").format(error=error),
-        )
+        ui_kit.message(parent, t("error_title"), t("error_load_asr").format(error=error), t("btn_ok"))
 
         if self._overlay:
             self._overlay.update_asr_device("ASR unavailable")
@@ -2693,7 +2695,11 @@ def main():
     timer.timeout.connect(lambda: None)
     timer.start(200)
 
-    sys.exit(app.exec())
+    code = app.exec()
+    # Do not wait for non-daemon pool threads of an abandoned hub download; run atexit hooks, then leave.
+    atexit._run_exitfuncs()
+    logging.shutdown()
+    os._exit(code)
 
 
 if __name__ == "__main__":

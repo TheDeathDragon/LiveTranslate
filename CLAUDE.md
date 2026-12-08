@@ -34,6 +34,7 @@ main.py (LiveTranslateApp)
   |-- local_agreement.py   LocalAgreement-2 hypothesis buffer for incremental ASR (pure logic)
   |-- web_subtitles.py     OBS browser source: stdlib HTTP + SSE subtitle page
   |-- asr_engine.py        faster-whisper (Whisper) backend
+  |-- asr_runtime.py       On-demand Whisper runtime (PyPI wheels, CUDA libs) for the torch-free build, GPU detection
   |-- asr_funasr.py        Unified FunASR engine, dispatches to model-family adapters
   |-- asr_sensevoice.py    FunASR SenseVoice backend (better for Japanese)
   |-- asr_funasr_nano.py   FunASR Nano backend
@@ -43,7 +44,7 @@ main.py (LiveTranslateApp)
   |-- subtitle_window.py   Standalone subtitle window for OBS capture (outlined text, animations)
   |-- subtitle_settings.py Subtitle window settings UI (grid layout, text line editor)
   |-- control_panel.py     Fluent settings window (FluentWindow pages built from ui_kit Rows)
-  |-- ui_kit.py            Shared Fluent building blocks (Page, Row, combo, SwatchRow)
+  |-- ui_kit.py            Shared Fluent building blocks (Page, Row, combo, SwatchRow, FluentDialog, message)
   |-- frame_clock.py       Sets Qt's global animation timer to the screen refresh rate (default is fixed at 16ms)
   |-- theme.py             App theme/accent + overlay color schemes (dark/light tokens)
   |-- dialogs.py           Setup wizard, model download/load dialogs, ModelEditDialog
@@ -110,7 +111,7 @@ Standalone transparent window for OBS capture, separate from the main overlay:
 - PySide6-Essentials 6.12 (no WebEngine) + PySide6-Fluent-Widgets 1.11.3 + PySideSix-Frameless-Window. The Fluent packages are installed with `--no-deps -r requirements-ui.txt` because they depend on the full `PySide6` meta package (which pulls WebEngine).
 - `theme.py`: app theme (`theme_mode` system/light/dark + `accent_color` from `ACCENTS`) applied via `apply_app_theme()` (qfluentwidgets `setTheme`/`setThemeColor` + Fusion `QPalette` for plain widgets). Overlay colors come from `SCHEMES` (11 schemes, each with dark and light palettes of tokens bg/header/text/dim/meta/accent/ok/warn/tok/cost/error) plus a `custom` scheme built from the style's color keys. `overlay_tokens(style)` is the single source for overlay colors; `migrate_style()` maps the old `preset` key to `scheme`/`overlay_mode`. The overlay mode is independent of the app theme (overlay defaults to dark).
 - `frame_clock.py`: Qt's animation timer ticks every 16 ms (about 60 fps) and PySide6 does not bind it. `frame_clock.install()` (called in `main.py` after the theme) sets the GUI thread's `QUnifiedTimer::setTimingInterval` through the Qt6Core export to the highest screen refresh rate (60-360 Hz), so every QPropertyAnimation, including qfluentwidgets', runs at that rate with normal `Running` state; it re-applies on screen add/remove and also lifts qfluentwidgets' hard-coded 60 fps `SmoothScroll` timer. If the private symbol is missing it logs and keeps 16 ms. Plain `anim.start()` is enough for new animations.
-- `ui_kit.py`: `Page` (scrollable settings page with `section()`), `Row` (SettingCard-style row: title, optional desc, controls on the right), `combo(items, current)` with `(data, text)` tuples, `SwatchRow` accent picker. New settings UI should be built from these.
+- `ui_kit.py`: `Page` (scrollable settings page with `section()`), `Row` (SettingCard-style row: title, optional desc, controls on the right), `combo(items, current)` with `(data, text)` tuples, `SwatchRow` accent picker, `FluentDialog` (frameless QDialog with the panel's title bar: icon, title, close only; themed body; `body` layout and `add_buttons()` footer bar) and `message(parent, title, text, ok)` in place of QMessageBox. New settings UI and standalone dialogs should be built from these; confirmations inside the panel use qfluentwidgets `MessageBox`/`MessageBoxBase` overlays, and `LogWindow` is a `FluentWidget`.
 - UI copy rules: terse labels, no explanatory paragraphs, no special Unicode symbols (checkmarks, arrows, ellipsis char, bullets, emoji) in UI text; use FluentIcon or plain ASCII (`->`, `...`).
 
 ### Control Panel (control_panel.py)
@@ -145,6 +146,7 @@ Custom-painted frameless window (rounded background painted in `paintEvent` from
 - Default engine is `sherpa` (SenseVoice int8, ~228 MB, CPU). `requirements-min.txt` is the torch-free set used for packaging; `torch` is imported in `main.py` only if present, and torch-only engines (`funasr`, `anime-whisper`) are hidden when it is missing.
 - Silero VAD uses ONNX (`models/vad/silero_vad.onnx`, pinned to v6.2.1 by size/sha256 so scores equal the torch package; copied from the installed `silero_vad` package when available), else torch, else energy mode.
 - `migrate_to_sherpa()` runs once (`asr_migration` flag): FunASR SenseVoice users move to sherpa (same model); other engines are untouched. The overlay shows a one-time notice.
+- Whisper on demand (`asr_runtime.py`): faster-whisper needs no torch, only CTranslate2 + tokenizers. Selecting Whisper without it opens `_WhisperRuntimeDialog`, which detects NVIDIA GPUs through `nvcuda.dll` (`detect_nvidia`, cached) and `recommend()`s CUDA (driver >= 12.0, compute capability >= 5.0; model by VRAM: >= 6 GB large-v3, >= 3 GB medium, else small) or CPU (small). `install()` downloads pinned PyPI wheels (Tsinghua/Aliyun mirrors first when hub is `ms`, sha256-verified via `local_mt.download`) into `<MODELS_DIR>/runtime/` (`whisper/` packages, `cuda/bin/` cuBLAS 12.8 + cuDNN 9.10 DLLs, ~1.7 GB on disk) and records versions in `manifest.json`; bumping a pack `version` forces a reinstall. `activate()` (main at import, worker in `_load_engine`) appends `whisper/` to `sys.path` and adds `cuda/bin` to the DLL dirs and PATH. `ASREngine` stubs `av` (only used to decode files) and falls back to a supported compute type. Packs show in the storage list (kind `runtime`).
 - `ASRClient` spawns the worker with `sys.modules["__main__"]` temporarily set to `asr_worker`, so the child does not re-import `main.py` (torch + Qt). Worker RSS for sherpa is ~340 MB.
 
 ### LocalAgreement (incremental ASR)

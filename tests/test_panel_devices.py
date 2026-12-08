@@ -49,3 +49,22 @@ def test_missing_saved_device_is_kept(monkeypatch):
         assert panel._audio_device.findData("Speakers") >= 0
     finally:
         panel.close()
+
+
+def test_accent_and_theme_switches_do_not_crash(monkeypatch):
+    import theme
+
+    panel, _ = _panel(monkeypatch, {}, [], [])
+    try:
+        panel.switchTo(panel._asr_page)
+        QApplication.processEvents()
+        style = QApplication.instance().style()
+        for key in list(theme.ACCENTS)[:4]:
+            panel._on_accent_changed(key)
+            QApplication.processEvents()
+        for mode in ("dark", "light", "system"):
+            theme.apply_app_theme({**panel._current_settings, "theme_mode": mode})
+            QApplication.processEvents()
+        assert QApplication.instance().style() is style
+    finally:
+        panel.close()

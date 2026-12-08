@@ -14,7 +14,7 @@ import sys
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 
-log = logging.getLogger("LiveTrans.FrameClock")
+log = logging.getLogger("LiveTranslate.FrameClock")
 
 _MIN_HZ = 60.0
 _MAX_HZ = 360.0

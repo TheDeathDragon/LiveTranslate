@@ -67,7 +67,7 @@ uv pip install --no-deps -r requirements-ui.txt
 .venv\Scripts\python.exe main.py
 ```
 
-`requirements.txt` 包含可选的 PyTorch 引擎 (FunASR、faster-whisper、Anime-Whisper)。要使用它们, 请从 [PyTorch 官网](https://pytorch.org/get-started/locally/) 按显卡安装对应的 PyTorch。安装包使用的是不含 torch 的 `requirements-min.txt`。
+`requirements.txt` 包含 faster-whisper 和可选的 PyTorch 引擎 (FunASR、Anime-Whisper)。要使用 PyTorch 引擎, 请从 [PyTorch 官网](https://pytorch.org/get-started/locally/) 按显卡安装对应的 PyTorch。安装包使用的是不含 torch 的 `requirements-min.txt`, 首次选择 Whisper 时会自动下载 Whisper 引擎 (NVIDIA 显卡会一并下载 CUDA 库)。
 
 测试与检查:
 

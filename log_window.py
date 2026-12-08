@@ -6,6 +6,7 @@ from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     CaptionLabel,
+    FluentWidget,
     PushButton,
     SearchLineEdit,
     TextEdit,
@@ -188,17 +189,18 @@ class LogView(QWidget):
             bar.setValue(min(prev, bar.maximum()))
 
 
-class LogWindow(QWidget):
+class LogWindow(FluentWidget):
     log_signal = Signal(str, int)
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle(t("window_log"))
+        self.titleBar.setIcon(self.windowIcon())
         self.setMinimumSize(760, 460)
         self.resize(920, 540)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setContentsMargins(16, self.titleBar.height() + 4, 16, 14)
         self._view = LogView()
         layout.addWidget(self._view)
         self.log_signal.connect(self._append_log)

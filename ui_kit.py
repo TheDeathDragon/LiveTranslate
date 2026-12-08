@@ -1,16 +1,20 @@
 from PySide6.QtCore import Qt, Signal, QRectF
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QVBoxLayout, QWidget
+from qframelesswindow import FramelessDialog, TitleBarButton
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     ComboBox,
+    FluentStyleSheet,
+    FluentTitleBar,
     SimpleCardWidget,
     SmoothScrollArea,
     StrongBodyLabel,
     SwitchButton,
     TitleLabel,
     isDarkTheme,
+    qconfig,
 )
 
 
@@ -176,3 +180,93 @@ class SwatchRow(QWidget):
         for k, s in self._sw.items():
             s.setChecked(k == key)
             s.update()
+
+
+_BODY = (QColor(249, 249, 249), QColor(39, 39, 39))
+_CHROME = (QColor(243, 243, 243), QColor(32, 32, 32))
+_LINE = (QColor(229, 229, 229), QColor(29, 29, 29))
+
+
+def _tone(pair):
+    return pair[1] if isDarkTheme() else pair[0]
+
+
+class _DialogTitleBar(FluentTitleBar):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.minBtn.hide()
+        self.maxBtn.hide()
+        self.setDoubleClickEnabled(False)
+        self.hBoxLayout.setContentsMargins(14, 0, 0, 0)
+        self.setFixedHeight(self.buttonLayout.sizeHint().height())
+        for button in self.findChildren(TitleBarButton):
+            FluentStyleSheet.FLUENT_WINDOW.apply(button)
+
+
+class _Footer(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(24, 18, 24, 18)
+        self.lay.setSpacing(10)
+        self.lay.addStretch(1)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), _tone(_CHROME))
+        p.fillRect(0, 0, self.width(), 1, _tone(_LINE))
+
+
+class FluentDialog(FramelessDialog):
+    """QDialog with the control panel's title bar, a themed body and an optional button footer."""
+
+    def __init__(self, parent=None, title: str = ""):
+        super().__init__(parent)
+        self.setTitleBar(_DialogTitleBar(self))
+        self.titleBar.setIcon(self.windowIcon())
+        self.setWindowTitle(title)
+        self.titleBar.setTitle(title)
+        # FramelessDialog resizes to 500x500, which would stop show() from fitting the content.
+        self.setAttribute(Qt.WidgetAttribute.WA_Resized, False)
+        self.setContentsMargins(0, self.titleBar.height(), 0, 0)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.body = QVBoxLayout()
+        self.body.setContentsMargins(24, 12, 24, 20)
+        self.body.setSpacing(10)
+        outer.addLayout(self.body, 1)
+        self._outer = outer
+        self.footer = None
+        qconfig.themeChanged.connect(self.update)
+
+    def add_buttons(self, *buttons):
+        if self.footer is None:
+            self.footer = _Footer(self)
+            self._outer.addWidget(self.footer)
+        for button in buttons:
+            button.setMinimumWidth(96)
+            self.footer.lay.addWidget(button)
+        return self.footer
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), _tone(_BODY))
+        p.fillRect(0, 0, self.width(), self.titleBar.height(), _tone(_CHROME))
+
+
+def message(parent, title: str, text: str, ok_text: str = "OK") -> None:
+    """Modal notice in the app's dialog style (replaces QMessageBox)."""
+    from qfluentwidgets import BodyLabel, PrimaryPushButton
+
+    dlg = FluentDialog(parent, title)
+    label = BodyLabel(text)
+    label.setWordWrap(True)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setMinimumWidth(360)
+    label.setMaximumWidth(560)
+    dlg.body.addWidget(label)
+    ok = PrimaryPushButton(ok_text)
+    ok.clicked.connect(dlg.accept)
+    dlg.add_buttons(ok)
+    dlg.exec()

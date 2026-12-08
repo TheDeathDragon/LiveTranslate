@@ -67,7 +67,7 @@ uv pip install --no-deps -r requirements-ui.txt
 .venv\Scripts\python.exe main.py
 ```
 
-`requirements.txt` includes the optional PyTorch engines (FunASR, faster-whisper, Anime-Whisper). Install PyTorch from the [PyTorch index](https://pytorch.org/get-started/locally/) that matches your GPU to use them. `requirements-min.txt` is the torch-free set the installer ships.
+`requirements.txt` includes faster-whisper and the optional PyTorch engines (FunASR, Anime-Whisper). Install PyTorch from the [PyTorch index](https://pytorch.org/get-started/locally/) that matches your GPU to use them. `requirements-min.txt` is the torch-free set the installer ships; the installer downloads Whisper (with CUDA libraries on NVIDIA GPUs) when you first select it.
 
 Tests and lint:
 

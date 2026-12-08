@@ -63,9 +63,11 @@ def _parse_device(device: str) -> tuple[str, int]:
 
 
 def _load_engine(config: dict):
+    import asr_runtime
     from model_manager import MODELS_DIR, apply_cache_env
 
     apply_cache_env()
+    asr_runtime.activate()
 
     engine_type = config["engine_type"]
     device = config.get("device", "cpu")

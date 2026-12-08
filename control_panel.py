@@ -254,6 +254,116 @@ class _LocalModelDialog(MessageBoxBase):
         super().reject()
 
 
+class _WhisperRuntimeDialog(MessageBoxBase):
+    _progress = Signal(int, int)
+    _finished = Signal(bool, str)
+
+    def __init__(self, parent=None, proxy: str = "system", hub: str = "ms", info=None):
+        import asr_runtime
+
+        super().__init__(parent)
+        self._proxy, self._hub = proxy, hub
+        self._cancel = threading.Event()
+        self._running = False
+        self.installed = False
+        info = asr_runtime.detect_nvidia() if info is None else info
+        self.recommendation = rec = asr_runtime.recommend(info or None)
+        self._combo = ComboBox()
+        variants = [("cpu", t("whisper_rt_cpu"), ["whisper"])]
+        if info and info.get("gpus"):
+            variants.insert(0, ("cuda", t("whisper_rt_cuda"), ["whisper", "cuda"]))
+        for key, label, packs in variants:
+            size = sum(asr_runtime.pack_size(p) for p in packs if not asr_runtime.installed(p))
+            tag = f", {t('whisper_rt_recommended')}" if key == rec["variant"] else ""
+            self._combo.addItem(f"{label}  ({format_size(size)}{tag})", userData=key)
+        self._combo.setCurrentIndex(max(0, self._combo.findData(rec["variant"])))
+        if rec["variant"] == "cuda":
+            gpu = rec["gpu"]
+            hint = t("whisper_rt_gpu").format(gpu=gpu["name"], mem=round(gpu["memory"] / 1024 ** 3), model=rec["model"])
+        elif rec["reason"] == "no_gpu":
+            hint = t("whisper_rt_no_gpu").format(model=rec["model"])
+        else:
+            hint = t(f"whisper_rt_{rec['reason']}")
+        self._status = CaptionLabel(hint)
+        self._status.setWordWrap(True)
+        self._bar = ProgressBar()
+        self._bar.setRange(0, 1000)
+        self._bar.hide()
+        self.viewLayout.addWidget(SubtitleLabel(t("dialog_whisper_rt_title")))
+        self.viewLayout.addWidget(self._combo)
+        self.viewLayout.addWidget(self._bar)
+        self.viewLayout.addWidget(self._status)
+        self.widget.setMinimumWidth(460)
+        self.yesButton.setText(t("btn_install"))
+        self.cancelButton.setText(t("btn_cancel"))
+        self._progress.connect(self._on_progress)
+        self._finished.connect(self._on_finished)
+
+    def variant(self) -> str:
+        return self._combo.currentData()
+
+    def validate(self):
+        if self.installed:
+            return True
+        if not self._running:
+            self._start()
+        return False
+
+    def _start(self):
+        import asr_runtime
+
+        packs = ["whisper", "cuda"] if self.variant() == "cuda" else ["whisper"]
+        self._running = True
+        self._cancel.clear()
+        self._combo.setEnabled(False)
+        self.yesButton.setEnabled(False)
+        self._bar.show()
+        self._bar.setValue(0)
+        self._status.setText(t("local_downloading"))
+
+        def run():
+            from local_mt import DownloadCancelled
+
+            try:
+                asr_runtime.install(
+                    packs,
+                    progress=lambda d, n, _s: self._progress.emit(d, n),
+                    cancel=self._cancel,
+                    proxy=self._proxy,
+                    hub=self._hub,
+                )
+                self._finished.emit(True, "")
+            except DownloadCancelled:
+                self._finished.emit(False, "")
+            except Exception as e:
+                log.warning("Whisper runtime install failed", exc_info=True)
+                self._finished.emit(False, str(e) or type(e).__name__)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_progress(self, done, total):
+        if total > 0:
+            self._bar.setValue(int(done * 1000 / total))
+            self._status.setText(f"{done / 1024 ** 2:.0f} / {total / 1024 ** 2:.0f} MB")
+
+    def _on_finished(self, ok, error):
+        self._running = False
+        self._combo.setEnabled(True)
+        self.yesButton.setEnabled(True)
+        if ok:
+            self.installed = True
+            self.accept()
+            return
+        self._bar.hide()
+        self._status.setText(t("local_failed").format(error=error) if error else t("local_cancelled"))
+
+    def reject(self):
+        if self._running:
+            self._cancel.set()
+            return
+        super().reject()
+
+
 class ControlPanel(FluentWindow):
     settings_changed = Signal(dict)
     model_changed = Signal(dict)
@@ -492,8 +602,7 @@ class ControlPanel(FluentWindow):
         engines = []
         if engine_available("sherpa"):
             engines.append(("sherpa", f"Sherpa ({t('asr_lite')})"))
-        if engine_available("whisper"):
-            engines.append(("whisper", f"Whisper ({t('asr_accurate')})"))
+        engines.append(("whisper", self._whisper_engine_label()))
         if torch_available():
             engines.extend(
                 [
@@ -502,7 +611,10 @@ class ControlPanel(FluentWindow):
                 ]
             )
         engines.append(("remote-whisper", "Remote Whisper"))
-        self._asr_engine = combo(engines, s.get("asr_engine", "sherpa"), 240)
+        initial = s.get("asr_engine", "sherpa")
+        if not engine_available(initial):
+            initial = "sherpa"
+        self._asr_engine = combo(engines, initial, 240)
         self._asr_engine.currentIndexChanged.connect(self._on_engine_changed)
         self._row_engine = p.add(Row(t("row_engine"), None, self._asr_engine))
 
@@ -532,6 +644,9 @@ class ControlPanel(FluentWindow):
         self._row_whisper.add(self._whisper_status)
         self._row_whisper.add(self._whisper_size_combo)
         self._row_whisper.add(self._whisper_dl_btn)
+        self._whisper_cuda_btn = PushButton(FIF.SPEED_HIGH, t("btn_whisper_cuda"))
+        self._whisper_cuda_btn.clicked.connect(lambda: self._install_whisper_runtime())
+        self._row_whisper.add(self._whisper_cuda_btn)
 
         self._whisper_pad_seconds = self._pad_spin(s.get("whisper_pad_seconds", 0.5), "whisper_padding_off")
         self._row_whisper_pad = p.add(Row(t("row_padding"), None, self._whisper_pad_seconds))
@@ -545,37 +660,9 @@ class ControlPanel(FluentWindow):
         self._remote_url_edit.editingFinished.connect(self._auto_save)
         self._row_remote = p.add(Row(t("row_remote_url"), None, self._remote_url_edit))
 
-        devices = ["cpu"]
-        if torch_available():
-            try:
-                import torch
-
-                n = torch.cuda.device_count()
-                if n:
-                    devices = [f"cuda:{i} ({torch.cuda.get_device_name(i)})" for i in range(n)] + ["cpu"]
-                else:
-                    devices = ["cuda", "cpu"]
-            except Exception:
-                devices = ["cuda", "cpu"]
-        else:
-            devices = ["cpu"]
-        try:
-            from asr_sherpa import available_providers
-
-            for name in available_providers():
-                if name == "cpu" or any(item == name or item.startswith(name + ":") for item in devices):
-                    continue
-                devices.insert(0, name)
-        except Exception:
-            pass
         self._asr_device = ComboBox()
-        self._asr_device.addItems(devices)
         self._asr_device.setMinimumWidth(240)
-        saved_dev = s.get("asr_device", self._config["asr"].get("device", "cuda"))
-        for i, d in enumerate(devices):
-            if d.startswith(saved_dev):
-                self._asr_device.setCurrentIndex(i)
-                break
+        self._fill_asr_devices(s.get("asr_device", self._config["asr"].get("device", "cuda")))
         self._asr_device.currentIndexChanged.connect(self._auto_save)
         p.add(Row(t("row_device"), None, self._asr_device))
 
@@ -719,8 +806,87 @@ class ControlPanel(FluentWindow):
         return self._asr_engine.currentData() or "whisper"
 
     def _on_engine_changed(self):
+        if self._engine() == "whisper" and not engine_available("whisper"):
+            QTimer.singleShot(0, self._offer_whisper_runtime)
+            return
         self._update_engine_rows()
         self._auto_save()
+
+    @staticmethod
+    def _whisper_engine_label() -> str:
+        note = t("asr_accurate") if engine_available("whisper") else t("asr_needs_download")
+        return f"Whisper ({note})"
+
+    @staticmethod
+    def _asr_device_items() -> list[str]:
+        devices = ["cpu"]
+        if torch_available():
+            try:
+                import torch
+
+                n = torch.cuda.device_count()
+                if n:
+                    devices = [f"cuda:{i} ({torch.cuda.get_device_name(i)})" for i in range(n)] + ["cpu"]
+                else:
+                    devices = ["cuda", "cpu"]
+            except Exception:
+                devices = ["cuda", "cpu"]
+        else:
+            import asr_runtime
+
+            devices = asr_runtime.cuda_devices() + ["cpu"]
+        try:
+            from asr_sherpa import available_providers
+
+            for name in available_providers():
+                if name == "cpu" or any(item == name or item.startswith(name + ":") for item in devices):
+                    continue
+                devices.insert(0, name)
+        except Exception:
+            pass
+        return devices
+
+    def _fill_asr_devices(self, selected: str):
+        devices = self._asr_device_items()
+        self._asr_device.blockSignals(True)
+        self._asr_device.clear()
+        self._asr_device.addItems(devices)
+        selected = str(selected or "").split(" (")[0]
+        for i, d in enumerate(devices):
+            if d.startswith(selected):
+                self._asr_device.setCurrentIndex(i)
+                break
+        self._asr_device.blockSignals(False)
+
+    def _offer_whisper_runtime(self):
+        if engine_available("whisper") or self._install_whisper_runtime():
+            self._update_engine_rows()
+            self._auto_save()
+            return
+        previous = self._current_settings.get("asr_engine") or "sherpa"
+        if previous == "whisper":
+            previous = "sherpa"
+        self._asr_engine.blockSignals(True)
+        self._asr_engine.setCurrentIndex(max(0, self._asr_engine.findData(previous)))
+        self._asr_engine.blockSignals(False)
+        self._update_engine_rows()
+
+    def _install_whisper_runtime(self) -> bool:
+        from model_manager import is_asr_cached
+
+        hub = self._current_settings.get("hub", "ms")
+        dlg = _WhisperRuntimeDialog(self, proxy=self._current_settings.get("download_proxy", "system"), hub=hub)
+        if not dlg.exec() or not dlg.installed:
+            return False
+        rec, variant = dlg.recommendation, dlg.variant()
+        self._asr_engine.setItemText(self._asr_engine.findData("whisper"), self._whisper_engine_label())
+        self._fill_asr_devices(rec["device"] if variant == "cuda" and rec["variant"] == "cuda" else variant)
+        model = rec["model"] if variant == rec["variant"] else ("small" if variant == "cpu" else "medium")
+        if not is_asr_cached("whisper", self._selected_whisper_model(), hub):
+            self._whisper_size_combo.setCurrentIndex(max(0, self._whisper_size_combo.findData(model)))
+        self._update_engine_rows()
+        self._auto_save()
+        return True
 
     def _sync_torch_engines(self):
         missing = not torch_available()
@@ -735,9 +901,18 @@ class ControlPanel(FluentWindow):
         self._row_funasr.setVisible(e == "funasr")
         self._row_whisper.setVisible(e == "whisper")
         self._row_whisper_pad.setVisible(e == "whisper")
+        self._whisper_cuda_btn.setVisible(e == "whisper" and self._whisper_cuda_missing())
         self._row_sv_pad.setVisible(e == "funasr" and funasr_supports_padding(self._selected_funasr_model()))
         self._row_remote.setVisible(e == "remote-whisper")
         self._update_whisper_size_label()
+
+    @staticmethod
+    def _whisper_cuda_missing() -> bool:
+        import asr_runtime
+
+        if torch_available() or not engine_available("whisper") or asr_runtime.installed("cuda"):
+            return False
+        return asr_runtime.recommend()["variant"] == "cuda"
 
     def _selected_sherpa_model(self) -> str:
         v = self._sherpa_model_combo.currentData()

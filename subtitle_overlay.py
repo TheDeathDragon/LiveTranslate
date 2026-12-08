@@ -6,6 +6,7 @@ import sys
 import psutil
 from i18n import t, LANGUAGES
 from theme import crisp, migrate_style, overlay_tokens, ui_font
+import ui_kit
 from PySide6.QtCore import (
     Property, QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, Signal, Slot,
 )
@@ -15,7 +16,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QScrollArea,
     QSizeGrip,
     QToolButton,
@@ -1076,7 +1076,7 @@ class SubtitleOverlay(QWidget):
 
     def export_messages(self, mode: str, parent=None):
         if not self._messages:
-            QMessageBox.information(parent or self, "LiveTranslate", t("export_empty"))
+            ui_kit.message(parent or self, "LiveTranslate", t("export_empty"), t("btn_ok"))
             return
         from datetime import datetime
         suffix = {"original": "original", "translation": "translation", "both": "all"}.get(mode, "all")
@@ -1088,7 +1088,7 @@ class SubtitleOverlay(QWidget):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(self.export_text(mode))
         except OSError as e:
-            QMessageBox.critical(parent or self, "LiveTranslate", t("export_failed").format(error=str(e)))
+            ui_kit.message(parent or self, "LiveTranslate", t("export_failed").format(error=str(e)), t("btn_ok"))
 
     def export_text(self, mode: str) -> str:
         lines = []

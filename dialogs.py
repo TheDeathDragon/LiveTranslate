@@ -8,20 +8,19 @@ from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from model_manager import download_asr, download_silero
+from model_manager import MODELS_DIR, _MODEL_SIZE_BYTES, dir_size, download_asr, download_silero, sherpa_profile
+from local_mt import DownloadCancelled
 from translator import THINKING_STYLES
 from i18n import t, get_lang
 from log_window import LogView
-from ui_kit import Row, combo, switch
+from ui_kit import FluentDialog, Row, combo, switch
 from qfluentwidgets import (
     CaptionLabel,
     CheckBox,
@@ -32,7 +31,9 @@ from qfluentwidgets import (
     PasswordLineEdit,
     PlainTextEdit,
     PrimaryPushButton,
+    ProgressBar,
     PushButton,
+    ScrollArea,
     SpinBox,
     StrongBodyLabel,
     TransparentToolButton,
@@ -52,7 +53,7 @@ def available_screen_height(widget: QWidget) -> int:
     return screen.availableGeometry().height() - 60
 
 
-class _ContentSizedScrollArea(QScrollArea):
+class _ContentSizedScrollArea(ScrollArea):
     """sizeHint tracks the content instead of QScrollArea's 36x24 font-height cap."""
 
     def sizeHint(self) -> QSize:
@@ -65,12 +66,15 @@ class _ContentSizedScrollArea(QScrollArea):
         return hint
 
 
-def make_scroll_area(content: QWidget) -> QScrollArea:
+def make_scroll_area(content: QWidget) -> ScrollArea:
     area = _ContentSizedScrollArea()
     area.setWidget(content)
     area.setWidgetResizable(True)
     area.setFrameShape(QFrame.Shape.NoFrame)
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setStyleSheet("QScrollArea{background:transparent;border:none}")
+    area.viewport().setAutoFillBackground(False)
+    content.setAutoFillBackground(False)
     return area
 
 
@@ -82,9 +86,12 @@ class _LogCapture(logging.Handler):
     def __init__(self, callback):
         super().__init__()
         self._callback = callback
+        self.thread_id = None
         self.setFormatter(logging.Formatter("%(message)s"))
 
     def emit(self, record):
+        if self.thread_id is not None and record.thread != self.thread_id:
+            return
         try:
             self._callback(self.format(record))
         except Exception:
@@ -95,14 +102,18 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 class _StderrCapture:
-    def __init__(self, callback, original):
+    def __init__(self, callback, original, handler=None):
         self._cb = callback
         self._orig = original
+        self._handler = handler
 
     def write(self, text):
         if self._orig:
             self._orig.write(text)
         if not text:
+            return
+        thread_id = self._handler.thread_id if self._handler else None
+        if thread_id is not None and threading.get_ident() != thread_id:
             return
         cleaned = _ANSI_RE.sub("", text)
         for line in cleaned.splitlines():
@@ -197,57 +208,98 @@ class _Fold(QWidget):
         self.toggled.emit(open_)
 
 
-class _LiveLogDialog(QDialog):
+class _LiveLogDialog(FluentDialog):
     _log_signal = Signal(str)
+    _size_signal = Signal(int, int)
 
     def __init__(self, title: str, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(title)
+        super().__init__(parent, title)
         self.setMinimumWidth(640)
         self._closing = False
+        self._cancel = threading.Event()
         self._capturing = False
         self._orig_stderr = None
         self._stderr_swapped = False
         self._error = None
-        self._log_tall = False
         self._log_signal.connect(self._append_log)
+        self._size_signal.connect(self._on_size)
         self._log_handler = _LogCapture(self._log_signal.emit)
         self._log_handler.setLevel(logging.INFO)
 
-        self._root = QVBoxLayout(self)
-        self._root.setContentsMargins(20, 16, 20, 16)
-        self._root.setSpacing(10)
+        self._root = self.body
 
     def _build_progress(self, status_text: str) -> QWidget:
         self._status = StrongBodyLabel(status_text)
         self._status.setWordWrap(True)
         self._bar = IndeterminateProgressBar(self, start=False)
+        self._size_bar = ProgressBar()
+        self._size_bar.setRange(0, 1000)
+        self._size_bar.hide()
+        self._detail = CaptionLabel("")
         self._log_toggle = PushButton(t("btn_log"))
         self._log_toggle.clicked.connect(self._toggle_log)
-        self._log_compact = 188
-        self._log_expanded = 320
         self._log_view = LogView()
-        self._log_view.setFixedHeight(self._log_compact)
+        self._log_view.setFixedHeight(220)
+        self._log_view.hide()
         self._progress = QWidget()
         lay = QVBoxLayout(self._progress)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
         lay.addWidget(self._status)
         lay.addWidget(self._bar)
+        lay.addWidget(self._size_bar)
         row = QHBoxLayout()
-        row.addWidget(self._log_toggle)
+        row.addWidget(self._detail)
         row.addStretch(1)
+        row.addWidget(self._log_toggle)
         lay.addLayout(row)
         lay.addWidget(self._log_view)
         self._progress.hide()
         return self._progress
 
     def _toggle_log(self):
-        target = self._log_compact if self._log_tall else self._log_expanded
-        delta = target - self._log_view.height()
-        self._log_tall = not self._log_tall
-        self._log_view.setFixedHeight(target)
-        self.resize(self.width(), max(self.minimumHeight(), self.height() + delta))
+        self._show_log(not self._log_view.isVisible())
+
+    def _show_log(self, visible: bool):
+        if self._log_view.isVisible() == visible:
+            return
+        delta = self._log_view.height() + 8
+        target = self.height() + (delta if visible else -delta)
+        self._log_view.setVisible(visible)
+        # The layout may already have grown the window; size from the height before the toggle once it settles.
+        QTimer.singleShot(0, lambda: self._fit_log_height(target))
+
+    def _fit_log_height(self, target):
+        if not self._closing:
+            self._progress.layout().activate()
+            self.layout().activate()
+            self.resize(self.width(), min(max(self.minimumSizeHint().height(), target), available_screen_height(self)))
+
+    def _track_size(self, thread, total: int, root=None):
+        """Report download progress as the growth of the models folder while `thread` runs."""
+        if total <= 0:
+            return
+        root = root or MODELS_DIR
+        base = dir_size(root)
+
+        def run():
+            while thread.is_alive() and not self._closing:
+                self._size_signal.emit(max(0, dir_size(root) - base), total)
+                thread.join(0.5)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_size(self, done, total):
+        if self._closing or not self._capturing:
+            return
+        self._bar.hide()
+        self._size_bar.show()
+        self._size_bar.setValue(min(990, int(done * 1000 / total)))
+        self._detail.setText(f"{done / 1024 ** 2:.0f} / {total / 1024 ** 2:.0f} MB")
+
+    def _bind_log_thread(self):
+        """Called from the worker thread: keep only its own log lines."""
+        self._log_handler.thread_id = threading.get_ident()
 
     def _append_log(self, text):
         self._log_view.append(text, logging.INFO)
@@ -262,7 +314,7 @@ class _LiveLogDialog(QDialog):
         if stderr:
             self._orig_stderr = sys.stderr
             self._stderr_swapped = True
-            sys.stderr = _StderrCapture(self._log_signal.emit, self._orig_stderr)
+            sys.stderr = _StderrCapture(self._log_signal.emit, self._orig_stderr, self._log_handler)
         self._capturing = True
 
     def _end_capture(self):
@@ -281,13 +333,16 @@ class _LiveLogDialog(QDialog):
         self._status.setText(message)
         self._status.setTextColor(_ERROR_LIGHT, _ERROR_DARK)
         self._bar.setVisible(False)
+        self._size_bar.setError(True)
         self._log_view.append(message, logging.ERROR)
+        self._show_log(True)
 
     def _mark_ok(self, message: str):
         self._end_capture()
         self._status.setText(message)
         self._status.setTextColor()
         self._bar.setVisible(False)
+        self._size_bar.setValue(1000)
         self._log_view.append(message, logging.INFO)
 
     def _stop_timers(self):
@@ -308,18 +363,11 @@ class _LiveLogDialog(QDialog):
         self._poll_timer.timeout.connect(self._check_done)
         self._poll_timer.start()
 
-    def _add_buttons(self, *buttons):
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addStretch(1)
-        for button in buttons:
-            row.addWidget(button)
-        self._root.addLayout(row)
-
     def done(self, result):
         if self._closing:
             return
         self._closing = True
+        self._cancel.set()
         self._stop_timers()
         self._end_capture()
         super().done(result)
@@ -328,6 +376,7 @@ class _LiveLogDialog(QDialog):
 class _ModelLoadDialog(_LiveLogDialog):
     def __init__(self, message, parent=None):
         super().__init__("LiveTranslate", parent)
+        self.titleBar.closeBtn.hide()
         self._root.addWidget(self._build_progress(" ".join(str(message).split())))
         self._progress.show()
         self._begin_capture(stderr=False)
@@ -383,7 +432,7 @@ class SetupWizardDialog(_LiveLogDialog):
         self._download_btn.clicked.connect(self._start_download)
         self._cancel_btn = PushButton(t("btn_cancel"))
         self._cancel_btn.clicked.connect(self.reject)
-        self._add_buttons(self._cancel_btn, self._download_btn)
+        self.add_buttons(self._cancel_btn, self._download_btn)
 
         self._countdown = 15
         self._auto_timer = QTimer(self)
@@ -448,16 +497,21 @@ class SetupWizardDialog(_LiveLogDialog):
         hub = self._hub_combo.currentData() or "ms"
         self._error = None
         self._begin_capture(stderr=True)
+        self._log_handler.thread_id = -1
         self._download_thread = threading.Thread(
             target=self._download_worker, args=(hub, self._proxy), daemon=True
         )
         self._download_thread.start()
+        self._track_size(self._download_thread, _MODEL_SIZE_BYTES["silero-vad"] + sherpa_profile("sensevoice-int8")["estimated_bytes"])
         self._watch_thread()
 
     def _download_worker(self, hub, proxy):
+        self._bind_log_thread()
         try:
             download_silero(proxy=proxy)
-            download_asr("sherpa", model_size="sensevoice-int8", hub=hub, proxy=proxy)
+            download_asr("sherpa", model_size="sensevoice-int8", hub=hub, proxy=proxy, cancel=self._cancel)
+        except DownloadCancelled:
+            log.info("Download cancelled")
         except Exception as e:
             self._error = str(e)
             log.error(f"Download failed: {e}", exc_info=True)
@@ -500,13 +554,12 @@ class SetupWizardDialog(_LiveLogDialog):
 class ModelDownloadDialog(_LiveLogDialog):
     def __init__(self, missing_models, hub="ms", proxy="system", parent=None):
         super().__init__(t("window_download"), parent)
-        self.setMinimumHeight(360)
         names = ", ".join(m["name"] for m in missing_models)
         self._root.addWidget(self._build_progress(t("downloading_models").format(names=names)))
         self._progress.show()
         self._cancel_btn = PushButton(t("btn_cancel"))
         self._cancel_btn.clicked.connect(self.reject)
-        self._add_buttons(self._cancel_btn)
+        self.add_buttons(self._cancel_btn)
         self.resize(680, self.sizeHint().height())
 
         self._missing = missing_models
@@ -522,11 +575,14 @@ class ModelDownloadDialog(_LiveLogDialog):
         if self._closing or self._capturing:
             return
         self._begin_capture(stderr=True)
+        self._log_handler.thread_id = -1
         self._download_thread = threading.Thread(target=self._download_worker, daemon=True)
         self._download_thread.start()
+        self._track_size(self._download_thread, sum(m.get("estimated_bytes") or 0 for m in self._missing))
         self._watch_thread()
 
     def _download_worker(self):
+        self._bind_log_thread()
         try:
             for m in self._missing:
                 if m["type"] == "silero-vad":
@@ -537,7 +593,7 @@ class ModelDownloadDialog(_LiveLogDialog):
                     "funasr-mlt-nano",
                     "anime-whisper",
                 ):
-                    download_asr(m["type"], hub=self._hub, proxy=self._proxy)
+                    download_asr(m["type"], hub=self._hub, proxy=self._proxy, cancel=self._cancel)
                 elif m["type"].startswith("sherpa:"):
                     model_key = m["type"].split(":", 1)[1]
                     download_asr(
@@ -545,6 +601,7 @@ class ModelDownloadDialog(_LiveLogDialog):
                         model_size=model_key,
                         hub=self._hub,
                         proxy=self._proxy,
+                        cancel=self._cancel,
                     )
                 elif m["type"].startswith("funasr:"):
                     model_key = m["type"].split(":", 1)[1]
@@ -553,12 +610,15 @@ class ModelDownloadDialog(_LiveLogDialog):
                         model_size=model_key,
                         hub=self._hub,
                         proxy=self._proxy,
+                        cancel=self._cancel,
                     )
                 elif m["type"].startswith("whisper-"):
                     size = m["type"].replace("whisper-", "")
                     download_asr(
-                        "whisper", model_size=size, hub=self._hub, proxy=self._proxy
+                        "whisper", model_size=size, hub=self._hub, proxy=self._proxy, cancel=self._cancel
                     )
+        except DownloadCancelled:
+            log.info("Download cancelled")
         except Exception as e:
             self._error = str(e)
             log.error(f"Download failed: {e}", exc_info=True)
@@ -574,15 +634,12 @@ class ModelDownloadDialog(_LiveLogDialog):
         self._schedule_accept()
 
 
-class ModelEditDialog(QDialog):
+class ModelEditDialog(FluentDialog):
     def __init__(self, parent=None, model_data=None):
-        super().__init__(parent)
-        self.setWindowTitle(t("dialog_edit_model") if model_data else t("dialog_add_model"))
+        super().__init__(parent, t("dialog_edit_model") if model_data else t("dialog_add_model"))
         self.setMinimumWidth(600)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
-        root.setSpacing(10)
+        root = self.body
         content = QWidget()
         lay = QVBoxLayout(content)
         lay.setContentsMargins(0, 0, 8, 0)
@@ -692,12 +749,7 @@ class ModelEditDialog(QDialog):
         self._save_btn = PrimaryPushButton(t("btn_save"))
         self._save_btn.setDefault(True)
         self._save_btn.clicked.connect(self._on_accept)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        buttons.addStretch(1)
-        buttons.addWidget(self._cancel_btn)
-        buttons.addWidget(self._save_btn)
-        root.addLayout(buttons)
+        self.add_buttons(self._cancel_btn, self._save_btn)
 
         if model_data:
             self._load(model_data)
@@ -886,17 +938,15 @@ class ModelEditDialog(QDialog):
         return result
 
 
-class ChangelogDialog(QDialog):
+class ChangelogDialog(FluentDialog):
     """Version notes in a themed text view; shows ``limit`` versions with a link to the rest."""
 
     def __init__(self, title, sections, parent=None, subtitle="", limit=4, yes_text="", cancel_text=""):
-        super().__init__(parent)
+        super().__init__(parent, "LiveTranslate")
         from qfluentwidgets import SubtitleLabel, TextBrowser
 
-        self.setWindowTitle(title)
         self._sections = list(sections)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 16)
+        root = self.body
         root.setSpacing(6)
         root.addWidget(SubtitleLabel(title))
         if subtitle:
@@ -909,17 +959,13 @@ class ChangelogDialog(QDialog):
         self._view.setMinimumSize(560, 360)
         root.addSpacing(6)
         root.addWidget(self._view, 1)
-        row = QHBoxLayout()
-        row.addStretch(1)
         if cancel_text:
             cancel = PushButton(cancel_text)
             cancel.clicked.connect(self.reject)
-            row.addWidget(cancel)
+            self.add_buttons(cancel)
         self.yes_button = PrimaryPushButton(yes_text or t("btn_close"))
         self.yes_button.clicked.connect(self.accept)
-        row.addWidget(self.yes_button)
-        root.addSpacing(8)
-        root.addLayout(row)
+        self.add_buttons(self.yes_button)
         self._render(limit)
         self.resize(640, min(620, available_screen_height(self)))
 
@@ -963,18 +1009,15 @@ def show_changelog(parent=None, version=""):
     ChangelogDialog(t("btn_changelog"), changelog.load(get_lang()), parent, sub).exec()
 
 
-class TranslationSetupDialog(QDialog):
+class TranslationSetupDialog(FluentDialog):
     """First-run choice: online API, a local model, or later. ``choice`` is "api", "local" or None."""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, t("window_setup"))
         from qfluentwidgets import SubtitleLabel
 
         self.choice = None
-        self.setWindowTitle(t("window_setup"))
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 18)
-        root.setSpacing(10)
+        root = self.body
         root.addWidget(SubtitleLabel(t("setup_tl_title")))
         api = PrimaryPushButton(FIF.GLOBE, t("setup_tl_api_btn"))
         local = PushButton(FIF.DOWNLOAD, t("setup_tl_local_btn"))
@@ -983,11 +1026,7 @@ class TranslationSetupDialog(QDialog):
             root.addWidget(Row(t(f"setup_tl_{key}"), t(f"setup_tl_{key}_desc"), button))
         later = PushButton(t("btn_later"))
         later.clicked.connect(self.reject)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        row.addWidget(later)
-        root.addSpacing(4)
-        root.addLayout(row)
+        self.add_buttons(later)
         self.setMinimumWidth(560)
 
     def _pick(self, key):

@@ -1103,7 +1103,17 @@ def download_sherpa(model_key: str | None, hub: str = "ms", proxy: str = "system
     raise RuntimeError(f"Sherpa model {model_key} download failed: {'; '.join(errors)}")
 
 
-def download_asr(engine, model_size="medium", hub="ms", proxy="system"):
+def download_asr(engine, model_size="medium", hub="ms", proxy="system", cancel=None):
+    """Download an ASR model; with `cancel`, run in a child process that is killed when it is set."""
+    if cancel is not None:
+        import download_worker
+
+        download_worker.run(engine, model_size, hub, proxy, cancel)
+        return
+    _download_asr(engine, model_size, hub, proxy)
+
+
+def _download_asr(engine, model_size, hub, proxy):
     ensure_download_truststore()
     resolved = str(MODELS_DIR.resolve())
     ms_cache = os.path.join(resolved, "modelscope")
@@ -1309,6 +1319,17 @@ def scan_storage(settings: dict | None = None) -> list[dict]:
             "name": "llama.cpp", "path": llm / "bin", "kind": "llm", "key": ("llm", "server"),
             "hub": "local", "in_use": bool(local_active), "duplicate": False,
         })
+
+    import asr_runtime
+
+    whisper_active = settings.get("asr_engine") == "whisper"
+    on_gpu = str(settings.get("asr_device", "")).startswith("cuda")
+    for pack, name in (("whisper", "faster-whisper"), ("cuda", "CUDA (cuBLAS, cuDNN)")):
+        if asr_runtime.installed(pack):
+            entries.append({
+                "name": name, "path": asr_runtime.pack_dir(pack), "kind": "runtime", "key": ("runtime", pack),
+                "hub": "PyPI", "in_use": whisper_active and (pack == "whisper" or on_gpu), "duplicate": False,
+            })
 
     return entries
 
