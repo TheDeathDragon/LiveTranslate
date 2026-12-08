@@ -5,7 +5,7 @@ import sys
 
 import psutil
 from i18n import t, LANGUAGES
-from theme import crisp, migrate_style, overlay_tokens
+from theme import crisp, migrate_style, overlay_tokens, ui_font
 from PySide6.QtCore import (
     Property, QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, Signal, Slot,
 )
@@ -49,7 +49,6 @@ OPTIONS = ("topmost", "click_through", "auto_scroll", "taskbar")
 _OPTION_LABELS = {"topmost": "top_most", "click_through": "click_through",
                   "auto_scroll": "auto_scroll", "taskbar": "taskbar"}
 
-_UI_FONT = "Segoe UI"
 _FADE = (0.0, 0.0, 0.22, 0.22, 0.38)
 
 
@@ -154,7 +153,7 @@ class _Chip(QLabel):
         super().__init__(parent)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setTextFormat(Qt.TextFormat.RichText)
-        self.setFont(crisp(QFont(_UI_FONT, 9)))
+        self.setFont(ui_font(9))
         self.setFixedHeight(24)
         self._tk = None
         self._src = "auto"
@@ -246,11 +245,11 @@ class MonitorBar(QWidget):
         h.addWidget(self._level)
         h.addWidget(self._mic)
         self._device = QLabel()
-        self._device.setFont(crisp(QFont(_UI_FONT, 8)))
+        self._device.setFont(ui_font(8))
         h.addWidget(self._device)
         h.addStretch(1)
         self._stats = QLabel()
-        self._stats.setFont(crisp(QFont(_UI_FONT, 8)))
+        self._stats.setFont(ui_font(8))
         self._stats.setTextFormat(Qt.TextFormat.RichText)
         h.addWidget(self._stats)
 
@@ -411,7 +410,7 @@ class ChatMessage(QWidget):
         self._sub = _WrapLabel()
         row.addWidget(self._sub, 1)
         self._meta = QLabel()
-        self._meta.setFont(crisp(QFont(_UI_FONT, 8)))
+        self._meta.setFont(ui_font(8))
         self._meta.setVisible(False)
         row.addWidget(self._meta, 0, Qt.AlignmentFlag.AlignTop)
         v.addLayout(row)
@@ -682,7 +681,7 @@ class SubtitleOverlay(QWidget):
         self._msg_layout.addStretch()
         self._empty = QLabel()
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty.setFont(crisp(QFont(_UI_FONT, 9)))
+        self._empty.setFont(ui_font(9))
         self._msg_layout.addWidget(self._empty)
         self._msg_layout.addStretch()
         self._scroll.setWidget(self._msg_container)
@@ -704,6 +703,8 @@ class SubtitleOverlay(QWidget):
         self._scroll_anim = QPropertyAnimation(self._scroll.verticalScrollBar(), b"value", self)
         self._scroll_anim.setDuration(220)
         self._scroll_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._scroll_max = 0
+        self._scroll.verticalScrollBar().rangeChanged.connect(self._on_scroll_range)
         self._style = None
         self.apply_style(DEFAULT_STYLE)
         self._update_empty()
@@ -1000,13 +1001,21 @@ class SubtitleOverlay(QWidget):
         if self._options["auto_scroll"] and not self._scroll_timer.isActive():
             self._scroll_timer.start()
 
+    def _on_scroll_range(self, _min, maximum):
+        # Content can grow after a scroll was scheduled (throttled streaming, hover meta); stay pinned to the bottom.
+        sb = self._scroll.verticalScrollBar()
+        pinned = sb.value() >= self._scroll_max - 2 or self._scroll_anim.state() != QPropertyAnimation.State.Stopped
+        self._scroll_max = maximum
+        if pinned and maximum > sb.value():
+            self._schedule_scroll()
+
     def _animate_scroll(self):
         if not self._options["auto_scroll"]:
             return
         sb = self._scroll.verticalScrollBar()
         target = sb.maximum()
         anim = self._scroll_anim
-        if anim.state() == QPropertyAnimation.State.Running:
+        if anim.state() != QPropertyAnimation.State.Stopped:
             if anim.endValue() == target:
                 return
             anim.stop()

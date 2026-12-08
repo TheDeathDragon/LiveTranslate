@@ -438,3 +438,10 @@ def test_clone_shares_client(monkeypatch):
     original, cloned = t._build_request_kwargs("s", "h"), clone._build_request_kwargs("s", "h")
     original.pop("messages"), cloned.pop("messages")
     assert cloned == original
+
+
+def test_empty_api_key_still_builds_a_client():
+    from translator import make_openai_client
+
+    client = make_openai_client("http://127.0.0.1:9/v1", "", "none")
+    assert client.api_key == "none"

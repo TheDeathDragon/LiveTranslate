@@ -44,6 +44,7 @@ main.py (LiveTranslateApp)
   |-- subtitle_settings.py Subtitle window settings UI (grid layout, text line editor)
   |-- control_panel.py     Fluent settings window (FluentWindow pages built from ui_kit Rows)
   |-- ui_kit.py            Shared Fluent building blocks (Page, Row, combo, SwatchRow)
+  |-- frame_clock.py       Sets Qt's global animation timer to the screen refresh rate (default is fixed at 16ms)
   |-- theme.py             App theme/accent + overlay color schemes (dark/light tokens)
   |-- dialogs.py           Setup wizard, model download/load dialogs, ModelEditDialog
   |-- benchmark.py         Translation benchmark (BENCH_SENTENCES, run_benchmark())
@@ -108,6 +109,7 @@ Standalone transparent window for OBS capture, separate from the main overlay:
 
 - PySide6-Essentials 6.12 (no WebEngine) + PySide6-Fluent-Widgets 1.11.3 + PySideSix-Frameless-Window. The Fluent packages are installed with `--no-deps -r requirements-ui.txt` because they depend on the full `PySide6` meta package (which pulls WebEngine).
 - `theme.py`: app theme (`theme_mode` system/light/dark + `accent_color` from `ACCENTS`) applied via `apply_app_theme()` (qfluentwidgets `setTheme`/`setThemeColor` + Fusion `QPalette` for plain widgets). Overlay colors come from `SCHEMES` (11 schemes, each with dark and light palettes of tokens bg/header/text/dim/meta/accent/ok/warn/tok/cost/error) plus a `custom` scheme built from the style's color keys. `overlay_tokens(style)` is the single source for overlay colors; `migrate_style()` maps the old `preset` key to `scheme`/`overlay_mode`. The overlay mode is independent of the app theme (overlay defaults to dark).
+- `frame_clock.py`: Qt's animation timer ticks every 16 ms (about 60 fps) and PySide6 does not bind it. `frame_clock.install()` (called in `main.py` after the theme) sets the GUI thread's `QUnifiedTimer::setTimingInterval` through the Qt6Core export to the highest screen refresh rate (60-360 Hz), so every QPropertyAnimation, including qfluentwidgets', runs at that rate with normal `Running` state; it re-applies on screen add/remove and also lifts qfluentwidgets' hard-coded 60 fps `SmoothScroll` timer. If the private symbol is missing it logs and keeps 16 ms. Plain `anim.start()` is enough for new animations.
 - `ui_kit.py`: `Page` (scrollable settings page with `section()`), `Row` (SettingCard-style row: title, optional desc, controls on the right), `combo(items, current)` with `(data, text)` tuples, `SwatchRow` accent picker. New settings UI should be built from these.
 - UI copy rules: terse labels, no explanatory paragraphs, no special Unicode symbols (checkmarks, arrows, ellipsis char, bullets, emoji) in UI text; use FluentIcon or plain ASCII (`->`, `...`).
 
@@ -133,7 +135,7 @@ Custom-painted frameless window (rounded background painted in `paintEvent` from
 
 ### Local Translation Models (local_mt.py)
 
-- Control panel General page "Local model" button opens `_LocalModelDialog`: picks a model from `local_mt.MODELS`, `install()` downloads llama.cpp (`vulkan` if a GPU is present, else `cpu`; GitHub with gh-proxy.com/ghproxy.net fallbacks) and the GGUF (ModelScope/hf-mirror/HF) into `models/llm/`, sha256-verified, then appends `local_mt.model_entry()` to `models`.
+- Control panel General page "Local model" button opens `_LocalModelDialog`: picks a model from `local_mt.MODELS` (Hy-MT3 1.8B default, Hy-MT3 7B, HY-MT1.5, GalTransl, Sakura 14B v2.0 ja->zh; urls built by `_mirrors()`), `install()` downloads llama.cpp (`vulkan` if a GPU is present, else `cpu`; GitHub with gh-proxy.com/ghproxy.net fallbacks) and the GGUF (ModelScope/hf-mirror/HF) into `models/llm/`, sha256-verified, then appends `local_mt.model_entry()` to `models`.
 - Local model entries carry `local: <model_id>` plus a per-model `system_prompt` (sent as user text via `no_system_role`) and sampling in `overrides`/`extra_body`. `ModelEditDialog` drops unknown keys, so `_edit_model` re-adds `local`/`system_prompt`.
 - `LiveTranslateApp._on_model_changed` starts `LocalServer` in a thread for local entries (free port, `/health` wait) and calls `_apply_model` with the runtime `api_base`; switching to a cloud model stops the server. `_model_gen` drops stale starts. The server is in a kill-on-close Job Object so it dies with the app.
 - `scan_storage` lists `models/llm/gguf/<id>` and `models/llm/bin` (kind `llm`).
@@ -198,10 +200,11 @@ Continuous speech is processed incrementally to reduce latency (enabled by `incr
 
 ### Key Patterns
 
+- Single instance: `single_instance.SingleInstance` holds a `QLockFile` (`.instance.lock` in the data dir, stale when its PID is gone) and a `QLocalServer`; a second launch pings the first (which shows its overlay) and exits. The lock is released after `stop()` on quit
 - `torch` must be imported before PySide6 to avoid DLL conflicts on Windows (PyTorch 2.9.0+ bug, see `main.py` and [pytorch#166628](https://github.com/pytorch/pytorch/issues/166628))
 - Cache env vars set at module level in `main.py` before `import torch` to ensure `TORCH_HOME` is respected
 - Deferred initialization: ASR model loading and settings application happen via `QTimer.singleShot(100)` after UI is shown to prevent startup freeze
-- `make_openai_client()` in `translator.py` is the single shared function for proxy-aware OpenAI client creation (used by both translator and benchmark)
+- `make_openai_client()` in `translator.py` is the single shared function for proxy-aware OpenAI client creation; an empty key becomes `"none"` because openai 3.x rejects empty keys (requirements pin `openai>=2.0,<4`). `Translator.from_model(entry, ...)` builds a translator from a saved model entry and is used by `main._apply_model` and `benchmark.py`
 - `create_app_icon()` in `app_icon.py` generates the app icon; set globally via `app.setWindowIcon()` so all windows inherit it
 - Model cache detection (`is_asr_cached`, `get_local_model_path`) checks both ModelScope and HuggingFace paths to avoid redundant downloads when switching hubs
 - Settings log output (`_apply_settings`) filters out `models` and `system_prompt` to avoid leaking API keys

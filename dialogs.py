@@ -328,9 +328,8 @@ class _LiveLogDialog(QDialog):
 class _ModelLoadDialog(_LiveLogDialog):
     def __init__(self, message, parent=None):
         super().__init__("LiveTranslate", parent)
-        pane = self._build_progress(" ".join(str(message).split()))
-        pane.show()
-        self._root.addWidget(pane)
+        self._root.addWidget(self._build_progress(" ".join(str(message).split())))
+        self._progress.show()
         self._begin_capture(stderr=False)
         self.resize(680, self.sizeHint().height())
 
@@ -503,9 +502,8 @@ class ModelDownloadDialog(_LiveLogDialog):
         super().__init__(t("window_download"), parent)
         self.setMinimumHeight(360)
         names = ", ".join(m["name"] for m in missing_models)
-        pane = self._build_progress(t("downloading_models").format(names=names))
-        pane.show()
-        self._root.addWidget(pane)
+        self._root.addWidget(self._build_progress(t("downloading_models").format(names=names)))
+        self._progress.show()
         self._cancel_btn = PushButton(t("btn_cancel"))
         self._cancel_btn.clicked.connect(self.reject)
         self._add_buttons(self._cancel_btn)

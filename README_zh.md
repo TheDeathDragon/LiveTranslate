@@ -19,7 +19,7 @@ Windows 实时音频翻译。LiveTranslate 捕获系统声音（可选混入麦�
 - **普通电脑就能跑**: 默认识别引擎 sherpa-onnx SenseVoice 只用 CPU, 不需要显卡和 PyTorch
 - **字幕更稳定**: 增量识别采用 LocalAgreement, 前后两次识别一致的文字才上屏翻译
 - **任意 OpenAI 兼容 API**: DeepSeek、通义千问、GPT、Grok、Ollama、vLLM 等, 支持流式输出, 自动关闭思考模式
-- **本地翻译**: 一键下载 llama.cpp 和翻译模型, 免费离线
+- **本地翻译**: 一键下载 llama.cpp 和翻译模型 (Hy-MT3、HY-MT1.5、GalTransl、Sakura), 免费离线
 - **字幕窗口和 OBS 源**: 描边、动画字幕方便录屏, 也可作为 OBS 浏览器源
 - **Fluent 界面**: 浅色/深色主题、强调色、11 套悬浮窗配色
 - **其他**: 麦克风混音、字幕记录、Anki 制卡、翻译测速、远程 GPU 识别 ([REMOTE_ASR.md](REMOTE_ASR.md))
@@ -31,6 +31,8 @@ Windows 实时音频翻译。LiveTranslate 捕获系统声音（可选混入麦�
 3. 选择翻译方式: 填写 API 密钥 (已预设 DeepSeek), 或下载本地模型。
 
 每个版本也附带便携版 zip。
+
+从源码版 (`start.bat` / `update.bat`) 升级: 请改用 Setup.exe 安装; 旧脚本现在只会打开 Releases 页面。
 
 **更新**: 设置 > 系统 > 检查更新。增量更新, 模型和设置都会保留。
 
@@ -86,6 +88,7 @@ python -m ruff check --select F,E,W --ignore E501,E402 *.py tests/*.py
 - [FunASR](https://github.com/modelscope/FunASR)、[faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[Anime-Whisper](https://huggingface.co/litagin/anime-whisper): 可选引擎
 - [Silero VAD](https://github.com/snakers4/silero-vad): 语音检测
 - [llama.cpp](https://github.com/ggml-org/llama.cpp): 本地翻译模型
+- [Hy-MT](https://github.com/Tencent-Hunyuan/Hy-MT3)、[SakuraLLM](https://github.com/SakuraLLM/SakuraLLM) 和 GalTransl: 本地翻译模型权重 (Sakura 为 CC BY-NC-SA 4.0, 不可商用)
 - [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets): 界面组件
 - [Velopack](https://github.com/velopack/velopack): 安装与更新
 

@@ -914,6 +914,12 @@ class SubtitleWindow(QWidget):
             tw.line_ids = ids
             tw.set_text(text, animate)
 
+    def shows_original(self) -> bool:
+        return any(
+            cfg.get("enabled", True) and cfg.get("type", "original") == "original"
+            for cfg in self._settings.get("lines", [])
+        )
+
     def get_target_languages(self) -> set:
         langs = set()
         for cfg in self._settings.get("lines", []):

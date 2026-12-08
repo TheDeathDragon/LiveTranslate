@@ -1,5 +1,6 @@
 import sys
 import logging
+import os
 import multiprocessing as mp
 import threading
 import time
@@ -21,6 +22,20 @@ def _start_without_gui_main(process) -> None:
             sys.modules["__main__"] = main_module
 
 log = logging.getLogger("LiveTranslate.ASRClient")
+
+
+def windowless_python(has_console=None) -> str | None:
+    """pythonw.exe for the worker when a dev run has no console, else python.exe opens a console window."""
+    if sys.platform != "win32" or getattr(sys, "frozen", False):
+        return None
+    if has_console is None:
+        import ctypes
+
+        has_console = bool(ctypes.windll.kernel32.GetConsoleWindow())
+    if has_console:
+        return None
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return pythonw if os.path.isfile(pythonw) else None
 
 
 class ASRClientError(RuntimeError):
@@ -85,6 +100,9 @@ class ASRClient:
                 name=name,
             )
             process.daemon = True
+            executable = windowless_python()
+            if executable:
+                self._ctx.set_executable(executable)
             _start_without_gui_main(process)
             child_conn.close()
             self._conn = parent_conn

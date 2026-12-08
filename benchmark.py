@@ -3,7 +3,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from translator import make_openai_client
+from translator import Translator
 
 BENCH_SENTENCES = {
     "ja": [
@@ -66,55 +66,23 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
         name = m["name"]
         lines = [f"Model: {name}", f"  {'─' * 50}"]
         try:
-            client = make_openai_client(
-                m["api_base"],
-                m["api_key"],
-                proxy=m.get("proxy", "none"),
-                timeout=timeout_s,
+            translator = Translator.from_model(
+                m, target_language=target_lang, system_prompt=prompt, timeout=timeout_s
             )
             ttfts = []
             totals = []
 
             for i, text in enumerate(sentences):
-                if m.get("no_system_role"):
-                    messages = [{"role": "user", "content": f"{prompt}\n{text}"}]
-                else:
-                    messages = [
-                        {"role": "system", "content": prompt},
-                        {"role": "user", "content": text},
-                    ]
-                try:
-                    t0 = time.perf_counter()
-                    stream = client.chat.completions.create(
-                        model=m["model"],
-                        messages=messages,
-                        max_tokens=256,
-                        temperature=0.3,
-                        stream=True,
-                    )
-                    ttft = None
-                    chunks = []
-                    for chunk in stream:
-                        if ttft is None:
-                            ttft = (time.perf_counter() - t0) * 1000
-                        delta = chunk.choices[0].delta
-                        if delta.content:
-                            chunks.append(delta.content)
-                    total_ms = (time.perf_counter() - t0) * 1000
-                    result_text = "".join(chunks).strip()
-                    ttft = ttft or total_ms
-                except Exception:
-                    t0 = time.perf_counter()
-                    resp = client.chat.completions.create(
-                        model=m["model"],
-                        messages=messages,
-                        max_tokens=256,
-                        temperature=0.3,
-                        stream=False,
-                    )
-                    total_ms = (time.perf_counter() - t0) * 1000
-                    ttft = total_ms
-                    result_text = resp.choices[0].message.content.strip()
+                t0 = time.perf_counter()
+                ttft = None
+                result_text = ""
+                for partial in translator.translate_iter(text, source_lang):
+                    if ttft is None:
+                        ttft = (time.perf_counter() - t0) * 1000
+                    result_text = partial
+                total_ms = (time.perf_counter() - t0) * 1000
+                ttft = ttft or total_ms
+                result_text = (result_text or "").strip()
 
                 ttfts.append(ttft)
                 totals.append(total_ms)

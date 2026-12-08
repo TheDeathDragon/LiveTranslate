@@ -19,7 +19,7 @@ It works with anything that plays sound: videos, livestreams, games, voice chat.
 - **Runs on any PC**: the default engine (sherpa-onnx SenseVoice) is CPU only and needs no GPU or PyTorch
 - **Steady live subtitles**: incremental recognition with LocalAgreement; only text that two passes agree on is shown and translated
 - **Any OpenAI-compatible API**: DeepSeek, Qwen, GPT, Grok, Ollama, vLLM and more, with streaming output and per-provider thinking control
-- **Local translation**: one click downloads llama.cpp and a translation model for free offline use
+- **Local translation**: one click downloads llama.cpp and a translation model (Hy-MT3, HY-MT1.5, GalTransl, Sakura) for free offline use
 - **Subtitle window and OBS source**: outlined, animated subtitles for screen capture, or an OBS browser source
 - **Fluent interface**: light and dark themes, accent colors, 11 overlay color schemes
 - **Extras**: microphone mix-in, transcript files, Anki cards, translation benchmark, remote GPU recognition ([REMOTE_ASR.md](REMOTE_ASR.md))
@@ -31,6 +31,8 @@ It works with anything that plays sound: videos, livestreams, games, voice chat.
 3. Choose how to translate: enter an API key (DeepSeek is preset), or download a local model.
 
 A portable zip is also attached to each release.
+
+Upgrading from a source checkout (`start.bat` / `update.bat`): install with Setup.exe instead; the old scripts now only point to the Releases page.
 
 **Updates**: Settings > System > Check for updates. Updates are incremental and keep your models and settings.
 
@@ -86,6 +88,7 @@ Releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed. See [packagi
 - [FunASR](https://github.com/modelscope/FunASR), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Anime-Whisper](https://huggingface.co/litagin/anime-whisper): optional engines
 - [Silero VAD](https://github.com/snakers4/silero-vad): voice activity detection
 - [llama.cpp](https://github.com/ggml-org/llama.cpp): local translation models
+- [Hy-MT](https://github.com/Tencent-Hunyuan/Hy-MT3), [SakuraLLM](https://github.com/SakuraLLM/SakuraLLM) and GalTransl: local translation model weights (Sakura is CC BY-NC-SA 4.0, non-commercial)
 - [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets): interface components
 - [Velopack](https://github.com/velopack/velopack): installer and updates
 

@@ -150,6 +150,16 @@ def crisp(font):
     return font
 
 
+def ui_font(point_size: float):
+    """The interface font chain at a given size; follows the ui_font setting."""
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QApplication
+
+    font = QFont(QApplication.font())
+    font.setPointSizeF(point_size)
+    return crisp(font)
+
+
 def ui_font_families(family: str = "") -> list[str]:
     from PySide6.QtGui import QFontDatabase
 

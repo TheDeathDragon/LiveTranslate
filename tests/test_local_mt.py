@@ -208,8 +208,12 @@ def test_manifest_roundtrip(origin, tmp_path, monkeypatch):
         },
     )
 
-    entry = local_mt.install("demo", variant="cpu", proxy="none")
     root = tmp_path / "models" / "llm"
+    stale = root / "bin" / "b1-cpu" / "llama-server.exe"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old")
+    entry = local_mt.install("demo", variant="cpu", proxy="none")
+    assert not stale.parent.exists()
     assert (root / "gguf" / "demo" / "m.gguf").read_bytes() == weights
     assert (root / "bin" / f"{local_mt.LLAMA_TAG}-cpu" / "llama-server.exe").read_bytes() == b"fake-server"
     assert entry["id"] == "demo"
@@ -327,3 +331,28 @@ def _zip_bytes(members: dict[str, bytes]) -> bytes:
         for name, data in members.items():
             bundle.writestr(name, data)
     return buffer.getvalue()
+
+
+def test_older_server_is_used_until_upgrade(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_mt, "MODELS_DIR", tmp_path / "models")
+    bin_dir = tmp_path / "models" / "llm" / "bin"
+    for tag in ("b9000", "b12000"):
+        exe = bin_dir / f"{tag}-vulkan" / "llama-server.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+    assert local_mt._installed_server("vulkan").parent.name == "b12000-vulkan"
+    assert local_mt._installed_server("cpu") is None
+    current = local_mt._server_dir("vulkan") / "llama-server.exe"
+    current.parent.mkdir(parents=True)
+    current.write_bytes(b"")
+    assert local_mt._installed_server("vulkan") == current
+
+
+def test_catalog_urls_and_prompts():
+    for spec in local_mt.MODELS.values():
+        assert all(url.endswith("/" + spec["filename"]) for url in spec["urls"])
+        assert len(spec["sha256"]) == 64 and spec["size"] > 0
+    entry = local_mt.model_entry("sakura-14b-v2.0", "http://127.0.0.1:9/v1")
+    assert entry["no_system_role"] is True
+    assert entry["overrides"] == {"temperature": 0.1, "top_p": 0.3}
+    assert "extra_body" not in entry

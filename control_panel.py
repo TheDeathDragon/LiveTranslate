@@ -161,11 +161,12 @@ class _LocalModelDialog(MessageBoxBase):
     _progress = Signal(int, int)
     _finished = Signal(str, str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, proxy: str = "system"):
         import local_mt
 
         super().__init__(parent)
         self.installed_id = None
+        self._proxy = proxy
         self._cancel = threading.Event()
         self._running = False
         done = {i["id"] for i in local_mt.installed() if i.get("kind") == "model"}
@@ -216,7 +217,12 @@ class _LocalModelDialog(MessageBoxBase):
 
         def run():
             try:
-                local_mt.install(mid, progress=lambda d, n, _s: self._progress.emit(d, n), cancel=self._cancel)
+                local_mt.install(
+                    mid,
+                    progress=lambda d, n, _s: self._progress.emit(d, n),
+                    cancel=self._cancel,
+                    proxy=self._proxy,
+                )
                 self._finished.emit(mid, "")
             except local_mt.DownloadCancelled:
                 self._finished.emit("", "")
@@ -432,7 +438,7 @@ class ControlPanel(FluentWindow):
     def _install_local_model(self):
         import local_mt
 
-        dlg = _LocalModelDialog(self)
+        dlg = _LocalModelDialog(self, proxy=self._current_settings.get("download_proxy", "system"))
         if not dlg.exec() or not dlg.installed_id:
             return
         models = self._current_settings.setdefault("models", [])
@@ -1214,10 +1220,10 @@ class ControlPanel(FluentWindow):
             box.blockSignals(False)
 
     def _run_benchmark(self):
-        models = self._current_settings.get("models", [])
+        models = [m for m in self._current_settings.get("models", []) if not m.get("local")]
         if not models:
             return
-        from translator import DEFAULT_PROMPT, LANGUAGE_DISPLAY
+        from translator import DEFAULT_PROMPT
 
         source_lang = self._bench_lang.currentData()
         target_lang = self._bench_target.currentData()
@@ -1225,14 +1231,7 @@ class ControlPanel(FluentWindow):
         self._bench_btn.setText(t("testing"))
         self._bench_output.clear()
         self._bench_output.show()
-        prompt = self._current_settings.get("system_prompt", DEFAULT_PROMPT)
-        try:
-            prompt = prompt.format(
-                source_lang=LANGUAGE_DISPLAY.get(source_lang, source_lang),
-                target_lang=LANGUAGE_DISPLAY.get(target_lang, target_lang),
-            )
-        except (KeyError, IndexError):
-            pass
+        prompt = self._current_settings.get("system_prompt") or DEFAULT_PROMPT
         run_benchmark(models, source_lang, target_lang, self._current_settings.get("timeout", 5), prompt, self._bench_result.emit)
 
     def _on_bench_result(self, text: str):

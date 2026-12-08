@@ -252,3 +252,15 @@ def test_dpr_change_drops_text_cache(qapp):
     assert tw._text_cache is not None
     QCoreApplication.sendEvent(tw, QEvent(QEvent.Type.DevicePixelRatioChange))
     assert tw._text_cache is None
+
+
+
+def test_shows_original_follows_enabled_lines(qapp):
+    win = SubtitleWindow({"auto_hide_timeout": 0, "lines": [
+        {"type": "original", "enabled": False},
+        {"type": "translation", "lang": "", "enabled": True},
+    ]})
+    assert win.shows_original() is False
+    win._settings["lines"][0]["enabled"] = True
+    assert win.shows_original() is True
+    win.close()

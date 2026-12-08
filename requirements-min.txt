@@ -4,7 +4,7 @@ numpy>=1.24.0,<2.3
 PyYAML>=6.0
 httpx>=0.28.0
 truststore>=0.9
-openai>=1.0.0
+openai>=2.0,<4
 psutil>=5.9.0
 
 # Audio capture (Windows WASAPI loopback)

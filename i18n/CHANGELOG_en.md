@@ -7,10 +7,13 @@
 - sherpa-onnx SenseVoice is the default speech engine: no PyTorch, smaller, faster to start, CPU only; FunASR SenseVoice users are migrated automatically
 - Steadier live subtitles: incremental recognition uses LocalAgreement, so only text two passes agree on is shown and translated; finished sentences are no longer split at commas
 - Current API shapes: DeepSeek retired deepseek-chat and deepseek-reasoner, so saved entries move to deepseek-flash with thinking off; OpenAI GPT-5 models get reasoning turned off and use max_completion_tokens
-- Local translation models: one click downloads llama.cpp and a translation model for free offline translation without an API key
+- Local translation models: one click downloads llama.cpp and a translation model for free offline translation without an API key; choose Tencent Hy-MT3 1.8B (default) or 7B, HY-MT1.5, GalTransl, or Sakura 14B v2.0 (Japanese to Chinese only, non-commercial license)
 - OBS browser source: add a browser source in OBS to show live subtitles styled like the subtitle window
 - Stable subtitle mode (#54): show only complete final translations without live partial updates
 - Anki cards: add words or sentences from the overlay to Anki
+- High refresh rate: all UI animations (overlay, subtitle window, settings combo boxes, menus, page transitions and smooth scrolling) run at the monitor refresh rate (such as 144/165/240 Hz) instead of a fixed 60 fps
+- Single instance: launching again brings the running app forward instead of starting a second copy that fights over audio and ports
+- Fixes: the subtitle window stayed empty when the spoken language equals the target language (#56 #57); blank windows flashed at startup and while loading models; after a failed model download any settings change reopened the download (#50); local model downloads ignored the proxy setting; audio could stutter while following the system default device
 - High DPI: the subtitle window redraws at the new scale when moved between monitors with different scaling
 - Uninstall and cleanup: the installed app can be uninstalled from Settings > System, or you can delete only the models to free space; the interface uses system fonts and no longer downloads fonts
 

@@ -105,7 +105,8 @@ PROMPT_PRESETS = {
 def make_openai_client(
     api_base: str, api_key: str, proxy: str = "none", timeout=None
 ) -> OpenAI:
-    kwargs = {"base_url": api_base, "api_key": api_key}
+    # openai 3.x rejects an empty key; keyless servers (Ollama, llama.cpp) accept any value
+    kwargs = {"base_url": api_base, "api_key": api_key or "none"}
     if timeout is not None:
         kwargs["timeout"] = httpx.Timeout(timeout, connect=5.0)
     if proxy == "system":
@@ -363,6 +364,31 @@ class Translator:
             lines.append(f"Translation: {tgt}")
             lines.append("")
         return "\n".join(lines).rstrip()
+
+    @classmethod
+    def from_model(cls, model: dict, target_language="zh", system_prompt=None, timeout=10,
+                   max_tokens=256, temperature=0.3, context_turns=0):
+        """Build a translator from a saved model entry (user_settings.json `models`)."""
+        t = cls(
+            api_base=model["api_base"],
+            api_key=model["api_key"],
+            model=model["model"],
+            target_language=target_language,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            streaming=model.get("streaming", True),
+            system_prompt=model.get("system_prompt") or system_prompt,
+            proxy=model.get("proxy", "none"),
+            no_system_role=model.get("no_system_role", False),
+            no_think=model.get("no_think", True),
+            thinking_style=model.get("thinking_style"),
+            json_response=model.get("json_response", False),
+            timeout=timeout,
+            overrides=model.get("overrides"),
+            extra_body=model.get("extra_body"),
+        )
+        t.set_context_turns(model.get("context_turns", context_turns))
+        return t
 
     def with_target_language(self, target_language: str) -> "Translator":
         """Clone with another target language. Shares the client and has no history."""

@@ -56,6 +56,7 @@ hiddenimports = [
 hiddenimports += collect_submodules("qfluentwidgets")
 hiddenimports += collect_submodules("qframelesswindow")
 hiddenimports += collect_submodules("sherpa_onnx")
+hiddenimports += collect_submodules("yasbd")
 
 excludes = [
     "torch",
@@ -89,6 +90,8 @@ a = Analysis(
     runtime_hooks=[str(Path(SPECPATH) / "pyi_rth_freeze.py")],
     excludes=excludes,
     noarchive=False,
+    # yasbd lists rules/*.py on disk and extends its __path__ with utils/
+    module_collection_mode={"yasbd": "py"},
 )
 pyz = PYZ(a.pure)
 exe = EXE(

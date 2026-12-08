@@ -66,6 +66,8 @@ class AudioCapture:
         self._device_name = device
         self._pa = pyaudio.PyAudio()
         self._read_thread = None
+        self._watch_stop = threading.Event()
+        self._watch_thread = None
         self._native_channels = 2
         self._native_rate = 44100
         self._current_device_name = None
@@ -259,9 +261,22 @@ class AudioCapture:
                 except Exception as e:
                     log.warning(f"Failed to re-open mic after restart: {e}")
 
-    def _read_loop(self):
-        last_device_check = time.monotonic()
+    def _watch_default_device(self):
+        # PyAudio init takes 35-100 ms, so poll off the read thread
+        while not self._watch_stop.wait(DEVICE_CHECK_INTERVAL):
+            if self._device_name is not None or self._restart_event.is_set():
+                continue
+            try:
+                current_default = self._query_current_default()
+            except Exception as e:
+                log.warning(f"Device check error: {e}")
+                continue
+            current = self._current_device_name
+            if current_default and current and current_default not in current:
+                log.info(f"System default output changed: {current} -> {current_default}")
+                self._restart_event.set()
 
+    def _read_loop(self):
         while self._running:
             if self._restart_event.is_set():
                 self._restart_event.clear()
@@ -290,30 +305,6 @@ class AudioCapture:
                         log.error(f"Failed to open mic: {e}")
                 else:
                     log.info("Mic disabled")
-
-            # follow the system default output only when no device is configured
-            now = time.monotonic()
-            if now - last_device_check > DEVICE_CHECK_INTERVAL:
-                last_device_check = now
-                if self._device_name is None:
-                    try:
-                        current_default = self._query_current_default()
-                        if (
-                            current_default
-                            and self._current_device_name
-                            and current_default not in self._current_device_name
-                        ):
-                            log.info(
-                                f"System default output changed: "
-                                f"{self._current_device_name} -> {current_default}"
-                            )
-                            log.info("Restarting audio capture for new device...")
-                            self._restart_stream()
-                            log.info(
-                                f"Audio capture restarted on: {self._current_device_name}"
-                            )
-                    except Exception as e:
-                        log.warning(f"Device check error: {e}")
 
             # mic-only mode paces the loop with silent chunks that the mic is mixed into
             loopback_audio = None
@@ -402,10 +393,15 @@ class AudioCapture:
         self._running = True
         self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._read_thread.start()
+        if not (self._watch_thread and self._watch_thread.is_alive()):
+            self._watch_stop.clear()
+            self._watch_thread = threading.Thread(target=self._watch_default_device, daemon=True)
+            self._watch_thread.start()
         log.info("Audio capture started")
 
     def stop(self):
         self._running = False
+        self._watch_stop.set()
         if self._read_thread:
             self._read_thread.join(timeout=3)
         self._close_stream()

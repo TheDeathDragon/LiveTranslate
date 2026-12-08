@@ -24,6 +24,7 @@ import os
 import socket
 import subprocess
 import sys
+import shutil
 import threading
 import time
 import zipfile
@@ -39,7 +40,7 @@ from paths import logs_dir
 
 log = logging.getLogger("LiveTranslate.LocalMT")
 
-LLAMA_TAG = "b13044"
+LLAMA_TAG = "b13075"
 SERVER_ID = "llama.cpp"
 GITHUB_CONNECT_TIMEOUT = 8.0
 GITHUB_MIRROR_PREFIXES = (
@@ -50,35 +51,61 @@ GITHUB_MIRROR_PREFIXES = (
 
 SERVER_VARIANTS = {
     "vulkan": {
-        "asset": "llama-b13044-bin-win-vulkan-x64.zip",
-        "sha256": "fda25691340ece63378aabb9e3ccefc6f805e2ad840fb88dc55aa3db48ef5771",
-        "size": 38685479,
+        "asset": f"llama-{LLAMA_TAG}-bin-win-vulkan-x64.zip",
+        "sha256": "0718320b14f690a9c4efc7aae168eb72c3032860ac6b59b550a7a059c520b7be",
+        "size": 38723506,
     },
     "cpu": {
-        "asset": "llama-b13044-bin-win-cpu-x64.zip",
-        "sha256": "c38edcd95cac862e644cc9638ced31273b7690da743f76992ba817abf7b25a1f",
-        "size": 25634506,
+        "asset": f"llama-{LLAMA_TAG}-bin-win-cpu-x64.zip",
+        "sha256": "f4f91398056d28d5259419f683599221972bb3ca5dc062109cccb3e6b003d93b",
+        "size": 25641680,
     },
 }
 
 _HY_PROMPT = "Translate the following segment into {target_lang}, without additional explanation.\n"
+_HY3_PROMPT = (
+    "Translate the following text into {target_lang}. Note that you should only output "
+    "the translated result without any additional explanation:\n"
+)
+_HY_SAMPLING = {"temperature": 0.7, "top_k": 20, "top_p": 0.6, "repeat_penalty": 1.05}
+
+
+def _mirrors(filename: str, hf_repo: str, ms_repo: str = "") -> tuple:
+    urls = [f"https://www.modelscope.cn/models/{ms_repo}/resolve/master/{filename}"] if ms_repo else []
+    urls += [f"https://{host}/{hf_repo}/resolve/main/{filename}" for host in ("hf-mirror.com", "huggingface.co")]
+    return tuple(urls)
+
 
 MODELS = {
+    "hy-mt3-1.8b": {
+        "name": "Hy-MT3 1.8B",
+        "filename": "Hy-MT3-1.8B-Q4_K_M.gguf",
+        "version": "Q4_K_M",
+        "sha256": "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+        "size": 1348432160,
+        "urls": _mirrors("Hy-MT3-1.8B-Q4_K_M.gguf", "tencent/Hy-MT3-1.8B-GGUF", "Tencent-Hunyuan/Hy-MT3-1.8B-GGUF"),
+        "prompt": _HY3_PROMPT,
+        "sampling": _HY_SAMPLING,
+    },
+    "hy-mt3-7b": {
+        "name": "Hy-MT3 7B",
+        "filename": "Hy-MT3-7B-Q4_K_M.gguf",
+        "version": "Q4_K_M",
+        "sha256": "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+        "size": 5145531232,
+        "urls": _mirrors("Hy-MT3-7B-Q4_K_M.gguf", "tencent/Hy-MT3-7B-GGUF", "Tencent-Hunyuan/Hy-MT3-7B-GGUF"),
+        "prompt": _HY3_PROMPT,
+        "sampling": _HY_SAMPLING,
+    },
     "hy-mt1.5-1.8b": {
         "name": "HY-MT1.5 1.8B",
         "filename": "HY-MT1.5-1.8B-Q4_K_M.gguf",
         "version": "Q4_K_M",
         "sha256": "4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7",
         "size": 1133080512,
-        "modelscope": "Tencent-Hunyuan/HY-MT1.5-1.8B-GGUF",
-        "huggingface": "tencent/HY-MT1.5-1.8B-GGUF",
-        "urls": (
-            "https://www.modelscope.cn/models/Tencent-Hunyuan/HY-MT1.5-1.8B-GGUF/resolve/master/HY-MT1.5-1.8B-Q4_K_M.gguf",
-            "https://hf-mirror.com/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf",
-            "https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf",
-        ),
+        "urls": _mirrors("HY-MT1.5-1.8B-Q4_K_M.gguf", "tencent/HY-MT1.5-1.8B-GGUF", "Tencent-Hunyuan/HY-MT1.5-1.8B-GGUF"),
         "prompt": _HY_PROMPT,
-        "sampling": {"temperature": 0.7, "top_k": 20, "top_p": 0.6, "repeat_penalty": 1.05},
+        "sampling": _HY_SAMPLING,
     },
     "galtransl-v4-4b": {
         "name": "GalTransl v4 4B",
@@ -86,11 +113,17 @@ MODELS = {
         "version": "Q5_K_S",
         "sha256": "2458cd336abc86d91f37df1a4375d59b96d32012fe6382c8265e640e84cea204",
         "size": 2823707232,
-        "huggingface": "SakuraLLM/GalTransl-v4-4B-2601",
-        "urls": (
-            "https://hf-mirror.com/SakuraLLM/GalTransl-v4-4B-2601/resolve/main/Galtransl-v4-4B-2601-Q5_K_S.gguf",
-            "https://huggingface.co/SakuraLLM/GalTransl-v4-4B-2601/resolve/main/Galtransl-v4-4B-2601-Q5_K_S.gguf",
-        ),
+        "urls": _mirrors("Galtransl-v4-4B-2601-Q5_K_S.gguf", "SakuraLLM/GalTransl-v4-4B-2601"),
+    },
+    "sakura-14b-v2.0": {
+        "name": "Sakura 14B v2.0 (ja->zh)",
+        "filename": "sakura-14b-qwen3-v2.0beta1-iq4xs.gguf",
+        "version": "IQ4_XS",
+        "sha256": "5598266d5de45630227c9dff0d231a43378485863e9513cc5719dbb2722b5bf0",
+        "size": 8180360480,
+        "urls": _mirrors("sakura-14b-qwen3-v2.0beta1-iq4xs.gguf", "SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF"),
+        "prompt": "将下面的日文文本翻译成中文：",
+        "sampling": {"temperature": 0.1, "top_p": 0.3},
     },
 }
 
@@ -460,6 +493,22 @@ def _server_dir(variant: str) -> Path:
     return llm_dir() / "bin" / f"{LLAMA_TAG}-{variant}"
 
 
+def _installed_server(variant: str) -> Path | None:
+    exe = _server_exe(_server_dir(variant))
+    if exe is not None:
+        return exe
+    older = sorted(
+        (llm_dir() / "bin").glob(f"b*-{variant}"),
+        key=lambda d: int(d.name[1:].split("-")[0]) if d.name[1:].split("-")[0].isdigit() else -1,
+        reverse=True,
+    )
+    for directory in older:
+        exe = _server_exe(directory)
+        if exe is not None:
+            return exe
+    return None
+
+
 def _ensure_server(variant: str, progress, cancel, proxy: str) -> Path:
     if variant not in SERVER_VARIANTS:
         raise ValueError(f"unknown variant: {variant}")
@@ -505,6 +554,9 @@ def _ensure_server(variant: str, progress, cancel, proxy: str) -> Path:
             "installed_at": _now(),
         }
     )
+    for old in (llm_dir() / "bin").glob(f"b*-{variant}"):
+        if old != directory:
+            shutil.rmtree(old, ignore_errors=True)
     return exe
 
 
@@ -653,6 +705,7 @@ class LocalServer:
         self._log_path: Path | None = None
         self._log_handle = None
         self._lock = threading.RLock()
+        self._ready_proc: subprocess.Popen | None = None
         atexit.register(self._stop_at_exit)
 
     @property
@@ -677,62 +730,80 @@ class LocalServer:
     ) -> None:
         with self._lock:
             if self.running and self._model_id == model_id:
-                return
-            if self.running:
-                self.stop()
-            chosen = port if port else _free_port()
-            if command is None:
-                exe, layers = self._pick_server(n_gpu_layers)
-                model = _model_path(model_id)
-                if not model.is_file():
-                    raise ServerError(f"model is not installed: {model_id}")
-                argv = [
-                    str(exe),
-                    "-m",
-                    str(model),
-                    "--alias",
-                    model_id,
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(chosen),
-                    "-c",
-                    str(ctx),
-                    "-ngl",
-                    str(layers),
-                ]
-                cwd = str(exe.parent)
+                proc = self._proc
+                if proc is self._ready_proc:
+                    return
             else:
-                argv = list(command(chosen) if callable(command) else command)
-                cwd = None
-            self._open_log()
-            assert self._log_handle is not None
-            header = f"\n--- {' '.join(argv)} ---\n".encode("utf-8", errors="replace")
-            self._log_handle.write(header)
-            flags = {}
-            if sys.platform == "win32":
-                flags["creationflags"] = subprocess.CREATE_NO_WINDOW
-            self._port = chosen
-            self._model_id = model_id
-            try:
-                self._proc = subprocess.Popen(
-                    argv,
-                    cwd=cwd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=self._log_handle,
-                    stderr=subprocess.STDOUT,
-                    **flags,
-                )
-                _kill_with_parent(self._proc)
-                self._wait_ready(ready_timeout)
-            except Exception:
-                self.stop()
-                raise
+                proc = self._spawn(model_id, port, ctx, n_gpu_layers, command)
+            url = f"http://127.0.0.1:{self._port}/health"
+        try:
+            self._wait_ready(proc, url, ready_timeout)
+        except Exception:
+            with self._lock:
+                if self._proc is proc:
+                    self.stop()
+            raise
+        with self._lock:
+            if self._proc is proc:
+                self._ready_proc = proc
+
+    def _spawn(self, model_id, port, ctx, n_gpu_layers, command) -> subprocess.Popen:
+        if self.running:
+            self.stop()
+        chosen = port if port else _free_port()
+        if command is None:
+            exe, layers = self._pick_server(n_gpu_layers)
+            model = _model_path(model_id)
+            if not model.is_file():
+                raise ServerError(f"model is not installed: {model_id}")
+            argv = [
+                str(exe),
+                "-m",
+                str(model),
+                "--alias",
+                model_id,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(chosen),
+                "-c",
+                str(ctx),
+                "-ngl",
+                str(layers),
+            ]
+            cwd = str(exe.parent)
+        else:
+            argv = list(command(chosen) if callable(command) else command)
+            cwd = None
+        self._open_log()
+        assert self._log_handle is not None
+        header = f"\n--- {' '.join(argv)} ---\n".encode("utf-8", errors="replace")
+        self._log_handle.write(header)
+        flags = {}
+        if sys.platform == "win32":
+            flags["creationflags"] = subprocess.CREATE_NO_WINDOW
+        self._port = chosen
+        self._model_id = model_id
+        try:
+            self._proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=self._log_handle,
+                stderr=subprocess.STDOUT,
+                **flags,
+            )
+            _kill_with_parent(self._proc)
+        except Exception:
+            self.stop()
+            raise
+        return self._proc
 
     def stop(self) -> None:
         with self._lock:
             proc = self._proc
             self._proc = None
+            self._ready_proc = None
             self._port = None
             self._model_id = None
             if proc is not None and proc.poll() is None:
@@ -765,7 +836,7 @@ class LocalServer:
             preferred = "vulkan" if n_gpu_layers > 0 else "cpu"
         fallback = "cpu" if preferred == "vulkan" else "vulkan"
         for variant in (preferred, fallback):
-            exe = _server_exe(_server_dir(variant))
+            exe = _installed_server(variant)
             if exe is None:
                 continue
             if variant == "cpu":
@@ -795,17 +866,14 @@ class LocalServer:
             return ""
         return data[-limit:].decode("utf-8", errors="replace")
 
-    def _wait_ready(self, timeout: float) -> None:
+    def _wait_ready(self, proc: subprocess.Popen, url: str, timeout: float) -> None:
         deadline = time.monotonic() + timeout
-        url = f"http://127.0.0.1:{self._port}/health"
         with httpx.Client(trust_env=False, timeout=httpx.Timeout(2.0, connect=1.0)) as client:
             while time.monotonic() < deadline:
-                proc = self._proc
-                if proc is None or proc.poll() is not None:
-                    code = proc.returncode if proc is not None else "?"
-                    tail = self._log_tail()
-                    self.stop()
-                    raise ServerError(f"llama-server exited ({code}): {tail}")
+                if self._proc is not proc:
+                    raise ServerError("llama-server was stopped before it was ready")
+                if proc.poll() is not None:
+                    raise ServerError(f"llama-server exited ({proc.returncode}): {self._log_tail()}")
                 response = None
                 try:
                     response = client.get(url)
@@ -814,6 +882,4 @@ class LocalServer:
                 if response is not None and response.status_code == 200:
                     return
                 time.sleep(0.2)
-        tail = self._log_tail()
-        self.stop()
-        raise ServerError(f"llama-server was not ready within {timeout:.0f}s: {tail}")
+        raise ServerError(f"llama-server was not ready within {timeout:.0f}s: {self._log_tail()}")

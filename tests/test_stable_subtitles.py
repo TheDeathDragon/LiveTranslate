@@ -67,3 +67,31 @@ def test_stable_error_keeps_original():
         ("update_translation", (2, "en", "[timeout]")),
         ("upsert_original", (2, "テスト")),
     ]
+
+
+def _emit_app(shows_original):
+    app = _app(stable=False)
+    app._msg_id = 0
+    app._panel = None
+    app._subwin.shows_original.return_value = shows_original
+    app._subwin.get_target_languages.return_value = set()
+    return app
+
+
+def test_same_language_fills_translation_only_subtitle_window():
+    app = _emit_app(shows_original=False)
+    main.LiveTranslateApp._emit_message(app, "Hello there", "en", 100)
+    assert ("update_translation", (1, "en", "Hello there")) in _subwin_calls(app)
+    app._tl_executor.submit.assert_not_called()
+
+
+def test_same_language_keeps_single_line_when_original_is_shown():
+    app = _emit_app(shows_original=True)
+    main.LiveTranslateApp._emit_message(app, "Hello there", "en", 100)
+    assert _subwin_calls(app) == [("upsert_original", (1, "Hello there"))]
+
+
+def test_other_language_is_sent_to_translation():
+    app = _emit_app(shows_original=True)
+    main.LiveTranslateApp._emit_message(app, "こんにちは", "ja", 100)
+    app._tl_executor.submit.assert_called_once()

@@ -147,3 +147,31 @@ def test_clear_emits_cleared(ov, qapp):
     ov.clear_signal.emit()
     qapp.processEvents()
     assert hits == [1]
+
+
+def test_auto_scroll_follows_late_growth(ov, qapp):
+    from PySide6.QtCore import QElapsedTimer
+
+    def settle(ms=500):
+        t = QElapsedTimer()
+        t.start()
+        while t.elapsed() < ms:
+            qapp.processEvents()
+
+    ov.resize(360, 240)
+    ov.show()
+    for i in range(6):
+        ov._on_add_message(i, "t", f"line {i}", "en", 1.0)
+        ov._on_update_translation(i, "short", 1.0)
+    settle()
+    ov._on_add_message(9, "t", "start", "en", 1.0)
+    ov._on_update_streaming(9, "a")
+    ov._on_update_streaming(9, "a " * 120)
+    settle()
+    sb = ov._scroll.verticalScrollBar()
+    assert sb.maximum() > 0
+    assert sb.value() == sb.maximum()
+    sb.setValue(0)
+    ov._messages[9].update_streaming("b " * 200)
+    settle()
+    assert sb.value() == 0
