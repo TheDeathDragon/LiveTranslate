@@ -1,0 +1,75 @@
+name: Bug report / 问题反馈
+description: Something does not work as expected / 功能异常或报错
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. One problem per issue.
+        提交前请先搜索已有 issue, 每个 issue 只描述一个问题。
+  - type: input
+    id: version
+    attributes:
+      label: LiveTranslate version / 版本
+      description: Settings > System > About, or the commit hash for a source checkout / 设置 > 系统 > 关于, 源码运行请填 commit
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install type / 安装方式
+      options:
+        - Setup.exe
+        - Portable zip / 便携版
+        - Source checkout / 源码运行
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version / Windows 版本
+      description: Run `winver` / 运行 `winver` 查看
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: ASR engine / 识别引擎
+      options:
+        - Sherpa (SenseVoice / Paraformer)
+        - Whisper (CPU)
+        - Whisper (CUDA)
+        - FunASR
+        - Anime-Whisper
+        - Remote Whisper
+        - Not related / 无关
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Translation provider and model / 翻译服务与模型
+      description: e.g. DeepSeek deepseek-flash, Ollama qwen3, local Hy-MT3 1.8B / 例如 DeepSeek deepseek-flash, 本地 Hy-MT3 1.8B
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened / 问题描述
+      description: What you did, what you expected and what happened instead / 操作步骤、预期结果和实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / 日志
+      description: |
+        Tray menu > Show Log, or the newest files in `%LocalAppData%\LiveTranslate\data\logs` (`livetrans_*.log`, `asr_worker.log`; `logs\` in a source checkout).
+        Remove API keys and other private data before posting.
+        托盘菜单 > 显示日志, 或 `%LocalAppData%\LiveTranslate\data\logs` 下最新的日志文件 (源码运行在 `logs\`)。
+        发布前请删除 API 密钥等隐私信息。
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or other context / 截图或其他信息

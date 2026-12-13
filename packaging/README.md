@@ -2,8 +2,9 @@
 
 LiveTranslate ships as a [Velopack](https://velopack.io) installer built from a
 PyInstaller onedir. The package is torch-free (`requirements-min.txt`); the
-PyTorch engines (FunASR, faster-whisper, Anime-Whisper) are hidden when their
-packages are missing.
+PyTorch engines (FunASR, Anime-Whisper) are hidden when their packages are
+missing, and faster-whisper is downloaded on demand into
+`<models>\runtime` by `asr_runtime.py` when Whisper is first selected.
 
 ## Release
 

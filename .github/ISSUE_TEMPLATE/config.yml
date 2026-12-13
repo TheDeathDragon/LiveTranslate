@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Releases and changelog / 下载与更新日志
+    url: https://github.com/TheDeathDragon/LiveTranslate/releases
+    about: Check the latest release before reporting / 反馈前请先确认已是最新版本
+  - name: Remote ASR setup / 远程识别配置
+    url: https://github.com/TheDeathDragon/LiveTranslate/blob/main/REMOTE_ASR.md
+    about: Running recognition on another GPU machine / 在另一台 GPU 机器上运行语音识别

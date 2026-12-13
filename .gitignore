@@ -11,9 +11,13 @@ logs/
 docs/
 transcripts/
 user_settings.json
+user_settings.tmp
+.ruff_cache/
 CLAUDE.local.md
 
-# IDE
+# IDE / agents
+.claude/settings.local.json
+.claude/worktrees/
 .vscode/
 .idea/
 *.swp

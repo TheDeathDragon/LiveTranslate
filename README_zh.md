@@ -38,6 +38,22 @@ Windows 实时音频翻译。LiveTranslate 捕获系统声音（可选混入麦�
 
 **卸载**: Windows 设置 > 应用, 或在软件里 设置 > 系统 > 卸载。会删除程序、已下载的模型、设置、日志和字幕记录。
 
+**数据目录**: 设置 (`user_settings.json`)、模型、日志和字幕记录保存在 `%LocalAppData%\LiveTranslate\data`。源码运行时使用仓库目录。
+
+## 语音识别
+
+在 设置 > 识别 中选择引擎。
+
+| 引擎 | 语言 | 说明 |
+|------|------|------|
+| Sherpa (SenseVoice int8) | 中、英、日、韩、粤 | 默认, 只用 CPU。另有 Paraformer int8 (中文) |
+| Whisper (faster-whisper) | 约 100 种 | 安装版首次选择时下载, NVIDIA 显卡会一并下载 CUDA 库 |
+| FunASR (SenseVoice Small、Fun-ASR-Nano、Fun-ASR-MLT-Nano) | 取决于模型 | 需要 PyTorch, 仅源码运行 |
+| Anime-Whisper | 日语 | 动画、galgame 语音。需要 PyTorch, 仅源码运行 |
+| Remote Whisper | 约 100 种 | 在另一台 GPU 机器上识别, 见 [REMOTE_ASR.md](REMOTE_ASR.md) |
+
+语言菜单提供 29 种语言, 识别效果取决于所选引擎。
+
 ## 翻译 API
 
 在 设置 > 常用 > 翻译模型 中添加:
@@ -49,14 +65,18 @@ Windows 实时音频翻译。LiveTranslate 捕获系统声音（可选混入麦�
 | 模型 | `deepseek-flash` |
 | 代理 | `none` / `system` / 自定义地址 |
 
-思考模型会自动切换为非思考模式 (DeepSeek、通义千问、GLM、OpenAI GPT-5)。如果你的服务商参数不同, 可在模型编辑框的「禁用思考」里手动选择。
+思考模型会自动切换为非思考模式 (DeepSeek、通义千问、GLM、OpenAI GPT-5)。如果你的服务商参数不同, 可在模型编辑框的「思考」里手动选择。
+
+本地模型: 设置 > 常用 > 本地模型, 会下载 llama.cpp 和 GGUF 模型并加入模型列表。
 
 ## 系统要求
 
 - Windows 10 或 11, 64 位
-- 一个翻译 API, 或约 2 GB 磁盘空间用于本地模型
+- 一个翻译 API, 或 1.5 到 8 GB 磁盘空间用于本地模型 (默认的 Hy-MT3 1.8B 约 1.5 GB)
 
-## 开发
+## 从源码构建
+
+需要 Windows、Git 和 [uv](https://docs.astral.sh/uv/)。
 
 ```powershell
 git clone https://github.com/TheDeathDragon/LiveTranslate.git
@@ -67,16 +87,19 @@ uv pip install --no-deps -r requirements-ui.txt
 .venv\Scripts\python.exe main.py
 ```
 
+`requirements-ui.txt` 需加 `--no-deps` 安装, 因为 Fluent 组件包依赖完整的 `PySide6`, 会连带安装 WebEngine。
+
 `requirements.txt` 包含 faster-whisper 和可选的 PyTorch 引擎 (FunASR、Anime-Whisper)。要使用 PyTorch 引擎, 请从 [PyTorch 官网](https://pytorch.org/get-started/locally/) 按显卡安装对应的 PyTorch。安装包使用的是不含 torch 的 `requirements-min.txt`, 首次选择 Whisper 时会自动下载 Whisper 引擎 (NVIDIA 显卡会一并下载 CUDA 库)。
 
 测试与检查:
 
 ```powershell
-$env:QT_QPA_PLATFORM = "offscreen"; python -m pytest -q tests
-python -m ruff check --select F,E,W --ignore E501,E402 *.py tests/*.py
+uv pip install pytest ruff
+$env:QT_QPA_PLATFORM = "offscreen"; .venv\Scripts\python.exe -m pytest -q tests
+.venv\Scripts\python.exe -m ruff check --select F,E,W --ignore E501,E402 *.py tests/*.py
 ```
 
-推送 `vX.Y.Z` 标签后 GitHub Actions 会自动打包发布, 详见 [packaging/README.md](packaging/README.md)。
+推送 `vX.Y.Z` 标签后 GitHub Actions 会自动打包发布, 本地打包详见 [packaging/README.md](packaging/README.md)。参与贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 更新日志
 

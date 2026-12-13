@@ -6,13 +6,13 @@ to it over HTTP. Useful when the PC running LiveTranslate has no NVIDIA GPU
 LAN does.
 
 ```
-LiveTranslate (this PC) ──HTTP──> asr_server.py (GPU machine) ──> faster-whisper / CUDA
+LiveTranslate (this PC) --HTTP--> asr_server.py (GPU machine) --> faster-whisper / CUDA
       RemoteASREngine              /transcribe, /health
 ```
 
-## 1. On the GPU machine — run the server
+## 1. On the GPU machine: run the server
 
-Requires Python 3.10+ and an NVIDIA GPU.
+Requires Python 3.10+ and an NVIDIA GPU. Copy `asr_server.py` from this repository to the machine.
 
 ```bash
 pip install faster-whisper fastapi uvicorn numpy
@@ -78,21 +78,21 @@ sudo systemctl enable --now asr.service
 journalctl -u asr.service -f          # follow logs
 ```
 
-## 2. In LiveTranslate — point at the server
+## 2. In LiveTranslate: point at the server
 
-1. Open **Settings → VAD / ASR**.
-2. Set **ASR engine** to **Remote Whisper (remote GPU server)**.
-3. Enter the address in **Remote ASR Server URL**, e.g. `http://192.168.1.10:8765`.
+1. Open **Settings > Recognition**.
+2. Set **Engine** to **Remote Whisper**.
+3. Enter the address in **Server URL**, e.g. `http://192.168.1.10:8765`.
 
 Recognition now runs on the GPU machine; no local ASR model download is needed.
-Translation still uses whatever model is configured in the Translation tab.
+Translation still uses the model selected under Settings > General.
 
 ## HTTP API
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
 | `POST` | `/transcribe` | `[uint32 lang_len][lang bytes][float32 PCM 16 kHz mono]` | `{"text", "language", "elapsed"}` |
-| `GET`  | `/health` | — | `{"status": "ok", "model": "..."}` |
+| `GET`  | `/health` | none | `{"status": "ok", "model": "..."}` |
 
 `lang_len` + `lang` is an optional language hint (e.g. `de`); send length `0` (or
 `auto`) to let Whisper auto-detect.

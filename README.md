@@ -38,6 +38,22 @@ Upgrading from a source checkout (`start.bat` / `update.bat`): install with Setu
 
 **Uninstall**: Windows Settings > Apps, or Settings > System > Uninstall in the app. This removes the program, downloaded models, settings, logs and transcripts.
 
+**Data folder**: settings (`user_settings.json`), models, logs and transcripts are kept in `%LocalAppData%\LiveTranslate\data`. A source checkout uses the repository folder instead.
+
+## Speech recognition
+
+Choose the engine under Settings > Recognition.
+
+| Engine | Languages | Notes |
+|--------|-----------|-------|
+| Sherpa (SenseVoice int8) | zh, en, ja, ko, yue | Default, CPU only. Paraformer int8 (Chinese) is also available |
+| Whisper (faster-whisper) | about 100 | The installer build downloads it on first use, with CUDA libraries on NVIDIA GPUs |
+| FunASR (SenseVoice Small, Fun-ASR-Nano, Fun-ASR-MLT-Nano) | depends on model | Needs PyTorch, source checkout only |
+| Anime-Whisper | ja | Anime and galgame speech. Needs PyTorch, source checkout only |
+| Remote Whisper | about 100 | Runs on another GPU machine, see [REMOTE_ASR.md](REMOTE_ASR.md) |
+
+The language menus offer 29 languages; recognition quality depends on the engine.
+
 ## Translation API
 
 Add a model under Settings > General > Translation models:
@@ -49,14 +65,18 @@ Add a model under Settings > General > Translation models:
 | Model | `deepseek-flash` |
 | Proxy | `none` / `system` / custom URL |
 
-Thinking models are switched to non-thinking mode automatically (DeepSeek, Qwen, GLM, OpenAI GPT-5). Use "Disable thinking" in the model dialog if your provider needs a different request shape.
+Thinking models are switched to non-thinking mode automatically (DeepSeek, Qwen, GLM, OpenAI GPT-5). If your provider needs a different request shape, pick it under "Thinking" in the model dialog.
+
+Local models: Settings > General > Local model downloads llama.cpp and a GGUF model and adds it to the model list.
 
 ## Requirements
 
 - Windows 10 or 11, 64-bit
-- A translation API, or about 2 GB of disk space for a local model
+- A translation API, or 1.5 to 8 GB of disk space for a local model (the default Hy-MT3 1.8B needs about 1.5 GB)
 
-## Development
+## Build from source
+
+Requires Windows, Git and [uv](https://docs.astral.sh/uv/).
 
 ```powershell
 git clone https://github.com/TheDeathDragon/LiveTranslate.git
@@ -67,16 +87,19 @@ uv pip install --no-deps -r requirements-ui.txt
 .venv\Scripts\python.exe main.py
 ```
 
+`requirements-ui.txt` is installed with `--no-deps` because the Fluent widget packages depend on the full `PySide6` package, which pulls in WebEngine.
+
 `requirements.txt` includes faster-whisper and the optional PyTorch engines (FunASR, Anime-Whisper). Install PyTorch from the [PyTorch index](https://pytorch.org/get-started/locally/) that matches your GPU to use them. `requirements-min.txt` is the torch-free set the installer ships; the installer downloads Whisper (with CUDA libraries on NVIDIA GPUs) when you first select it.
 
 Tests and lint:
 
 ```powershell
-$env:QT_QPA_PLATFORM = "offscreen"; python -m pytest -q tests
-python -m ruff check --select F,E,W --ignore E501,E402 *.py tests/*.py
+uv pip install pytest ruff
+$env:QT_QPA_PLATFORM = "offscreen"; .venv\Scripts\python.exe -m pytest -q tests
+.venv\Scripts\python.exe -m ruff check --select F,E,W --ignore E501,E402 *.py tests/*.py
 ```
 
-Releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed. See [packaging/README.md](packaging/README.md).
+Releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed. See [packaging/README.md](packaging/README.md) for local builds. Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Changelog
 

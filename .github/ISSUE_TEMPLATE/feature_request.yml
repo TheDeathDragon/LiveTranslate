@@ -1,0 +1,28 @@
+name: Feature request / 功能建议
+description: Suggest an idea or improvement / 提出新功能或改进建议
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. One idea per issue.
+        提交前请先搜索已有 issue, 每个 issue 只提一个建议。
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / 遇到的问题
+      description: What are you trying to do, and what gets in the way? / 你想做什么, 现在哪里不方便?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution / 期望的方案
+      description: How should it work? / 希望怎样实现?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / 其他方案
+      description: Workarounds or other approaches you considered / 现有的变通办法或考虑过的其他方案

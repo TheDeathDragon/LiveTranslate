@@ -26,6 +26,7 @@ The pipeline runs in a background thread: **Audio Capture (32ms chunks) -> VAD -
 ```
 main.py (LiveTranslateApp)
   |-- model_manager.py     Centralized model detection, download, cache utils
+  |-- download_worker.py   Runs a hub model download in a spawned child so cancel/quit can terminate it mid-file
   |-- audio_capture.py     WASAPI loopback via pyaudiowpatch, auto-reconnects on device change
   |-- vad_processor.py     Silero VAD / energy-based / disabled modes, progressive silence + backtrack split
   |-- asr_client.py        Main-process ASR worker manager (spawn, Pipe IPC, timeouts)
@@ -220,7 +221,7 @@ Continuous speech is processed incrementally to reduce latency (enabled by `incr
 - ASR text density filter: segments ≥2s producing ≤3 alnum characters are discarded as noise
 - Settings file uses atomic write (write to `.tmp` then `os.replace`) to prevent corruption on crash
 - `stop()` joins pipeline thread before flushing VAD to prevent concurrent `_process_segment` calls
-- Cancelled ASR download leaves the current worker running; failed target worker load attempts to restore the previous worker config
+- Cancelled ASR download leaves the current worker running; failed target worker load attempts to restore the previous worker config. Download dialogs pass a cancel event to `download_asr()`, which then runs in `download_worker` (child logs and progress lines are re-logged on the calling thread); huggingface_hub with hf_xet and ModelScope cannot be interrupted in-process. `main()` ends with `atexit._run_exitfuncs()` + `os._exit()` so stray non-daemon pool threads never keep the app alive after quit
 - `Translator._build_system_prompt` catches format errors in user prompt templates, falls back to DEFAULT_PROMPT
 - Translation prompt presets: `PROMPT_PRESETS` in `translator.py` (daily/esports/anime), selectable via control panel combo
 - `translate_iter()` is a generator that yields accumulated partial text for streaming UI; `translate()` is the blocking equivalent
