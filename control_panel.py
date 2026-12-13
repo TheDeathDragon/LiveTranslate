@@ -12,6 +12,7 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     CardWidget,
+    CheckBox,
     ColorPickerButton,
     ComboBox,
     DoubleSpinBox,
@@ -38,6 +39,7 @@ from qfluentwidgets import (
 )
 
 import theme
+import transcript_writer
 from benchmark import run_benchmark
 from dialogs import ModelEditDialog, available_screen_height
 from model_manager import (
@@ -61,7 +63,7 @@ from model_manager import (
     torch_available,
 )
 from i18n import LANGUAGES, get_lang, t
-from paths import app_version, settings_path, transcripts_dir, uninstaller
+from paths import app_version, install_root, settings_path, transcripts_dir, uninstaller
 from subtitle_settings import SubtitleSettingsWidget
 from ui_kit import Page, Row, SwatchRow, combo, message, muted, switch
 
@@ -1433,13 +1435,47 @@ class ControlPanel(FluentWindow):
         p.add(Row(t("row_hub"), None, self._hub_combo))
 
         p.section(t("sec_records"))
+        topts = transcript_writer.options(s)
         self._auto_save_transcript_cb = switch()
-        self._auto_save_transcript_cb.setChecked(bool(s.get("auto_save_transcript", True)))
+        self._auto_save_transcript_cb.setChecked(topts["enabled"])
         self._auto_save_transcript_cb.checkedChanged.connect(self._auto_save)
         r = p.add(Row(t("row_transcript"), None, self._auto_save_transcript_cb))
+        mb = PushButton(FIF.HISTORY, t("btn_manage"))
+        mb.clicked.connect(self._open_transcripts)
+        r.add(mb)
+        self._transcript_formats = {}
+        r = p.add(Row(t("row_transcript_formats")))
+        for fmt in transcript_writer.FORMATS:
+            cb = CheckBox(fmt.upper())
+            cb.setChecked(fmt in topts["formats"])
+            cb.stateChanged.connect(self._auto_save)
+            self._transcript_formats[fmt] = cb
+            r.add(cb)
+        self._transcript_split = combo(
+            [("daily", t("split_daily")), ("session", t("split_session"))], topts["split"], 160)
+        self._transcript_split.currentIndexChanged.connect(self._auto_save)
+        p.add(Row(t("row_transcript_split"), None, self._transcript_split))
+        self._transcript_content = combo(
+            [(c, t(f"content_{c}")) for c in transcript_writer.CONTENTS], topts["content"], 160)
+        self._transcript_content.currentIndexChanged.connect(self._auto_save)
+        p.add(Row(t("row_transcript_content"), None, self._transcript_content))
+        keep = topts["keep_days"] if topts["keep_days"] in transcript_writer.KEEP_DAYS else 0
+        self._transcript_keep = combo(
+            [(d, t("keep_forever") if d == 0 else t("keep_days").format(n=d)) for d in transcript_writer.KEEP_DAYS],
+            keep, 160)
+        self._transcript_keep.currentIndexChanged.connect(self._auto_save)
+        p.add(Row(t("row_transcript_keep"), None, self._transcript_keep))
+        self._transcript_dir = topts["folder"]
+        self._transcript_dir_row = p.add(Row(t("row_transcript_dir"), self._transcript_dir_text()))
+        cb_ = PushButton(t("btn_change"))
+        cb_.clicked.connect(self._choose_transcript_dir)
+        self._transcript_dir_reset = PushButton(t("btn_default"))
+        self._transcript_dir_reset.clicked.connect(lambda: self._set_transcript_dir(""))
+        self._transcript_dir_reset.setVisible(bool(self._transcript_dir))
         ob = PushButton(FIF.FOLDER, t("btn_open"))
         ob.clicked.connect(self._open_transcripts_folder)
-        r.add(ob)
+        for b in (cb_, self._transcript_dir_reset, ob):
+            self._transcript_dir_row.add(b)
 
         p.section(t("sec_storage"))
         self._storage_row = p.add(Row(str(MODELS_DIR.resolve()), t("scanning")))
@@ -1497,8 +1533,29 @@ class ControlPanel(FluentWindow):
         set_lang(lang)
         self._row_ui_lang.set_desc(t("hint_restart"))
 
+    def _transcript_dir_text(self):
+        return str(Path(self._transcript_dir) if self._transcript_dir else transcripts_dir())
+
     def _open_transcripts_folder(self):
-        os.startfile(str(transcripts_dir()))
+        path = Path(self._transcript_dir_text())
+        path.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(path))
+
+    def _choose_transcript_dir(self):
+        from PySide6.QtWidgets import QFileDialog
+        path = QFileDialog.getExistingDirectory(self, t("row_transcript_dir"), self._transcript_dir_text())
+        if path:
+            self._set_transcript_dir(path)
+
+    def _set_transcript_dir(self, path):
+        self._transcript_dir = path
+        self._transcript_dir_row.set_desc(self._transcript_dir_text())
+        self._transcript_dir_reset.setVisible(bool(path))
+        self._auto_save()
+
+    def _open_transcripts(self):
+        from transcript_view import TranscriptDialog
+        TranscriptDialog.open(transcripts_dir() / transcript_writer.DB_NAME, self)
 
     def _check_update(self):
         self._update_btn.setEnabled(False)
@@ -1572,9 +1629,11 @@ class ControlPanel(FluentWindow):
     def _uninstall(self):
         import subprocess
 
-        box = MessageBox(
-            t("dialog_uninstall_title"), t("dialog_uninstall_msg").format(path=transcripts_dir()), self
-        )
+        text = t("dialog_uninstall_msg").format(path=transcripts_dir())
+        if self._transcript_dir and not Path(self._transcript_dir).resolve().is_relative_to(
+                (install_root() or transcripts_dir().parent).resolve()):
+            text += "\n\n" + t("dialog_uninstall_keep").format(path=self._transcript_dir)
+        box = MessageBox(t("dialog_uninstall_title"), text, self)
         box.yesButton.setText(t("btn_uninstall"))
         if not box.exec():
             return
@@ -1760,7 +1819,13 @@ class ControlPanel(FluentWindow):
         s["incremental_asr"] = self._incremental_asr_cb.isChecked()
         s["interim_interval"] = round(self._interim_interval_spin.value(), 2)
         s["asr_stabilization"] = self._stabilization.currentData() or "agreement"
-        s["auto_save_transcript"] = self._auto_save_transcript_cb.isChecked()
+        s.pop("auto_save_transcript", None)
+        s["transcript_save"] = self._auto_save_transcript_cb.isChecked()
+        s["transcript_formats"] = [f for f, cb in self._transcript_formats.items() if cb.isChecked()]
+        s["transcript_split"] = self._transcript_split.currentData()
+        s["transcript_content"] = self._transcript_content.currentData()
+        s["transcript_keep_days"] = self._transcript_keep.currentData()
+        s["transcript_dir"] = self._transcript_dir
         s["theme_mode"] = self._theme_mode.currentData()
         s["style"] = self._collect_style()
         safe = {k: v for k, v in s.items() if k not in ("models", "system_prompt", "custom_prompt")}

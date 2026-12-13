@@ -5,7 +5,7 @@ import sys
 
 import psutil
 from i18n import t, LANGUAGES
-from theme import crisp, migrate_style, overlay_tokens, ui_font
+from theme import crisp, fade_limit, migrate_style, overlay_tokens, ui_font
 import ui_kit
 from PySide6.QtCore import (
     Property, QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, Signal, Slot,
@@ -50,6 +50,8 @@ _OPTION_LABELS = {"topmost": "top_most", "click_through": "click_through",
                   "auto_scroll": "auto_scroll", "taskbar": "taskbar"}
 
 _FADE = (0.0, 0.0, 0.22, 0.22, 0.38)
+# Older messages fade, but never below these contrast ratios against the background.
+_FADE_FLOOR = {"text": 4.5, "dim": 3.0}
 
 
 def _set_sheet(widget, sheet: str):
@@ -383,6 +385,50 @@ class _WrapLabel(QLabel):
         return h
 
 
+class _MetaRow(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFont(ui_font(8))
+        self._text = ""
+        self._fg = QColor()
+        self._k = 0.0
+        self._anim = QPropertyAnimation(self, b"k", self)
+        self._anim.setDuration(160)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._set_k(0.0)
+
+    def _get_k(self):
+        return self._k
+
+    def _set_k(self, k):
+        self._k = k
+        self.setFixedHeight(round(self.fontMetrics().height() * k))
+        self.setVisible(k > 0.0)
+        self.update()
+
+    k = Property(float, _get_k, _set_k)
+
+    def set_content(self, text, fg):
+        self._text, self._fg = text, QColor(fg)
+        self.update()
+
+    def fade_to(self, visible):
+        end = 1.0 if visible else 0.0
+        running = self._anim.state() == QPropertyAnimation.State.Running
+        if (running and self._anim.endValue() == end) or (not running and self._k == end):
+            return
+        self._anim.stop()
+        self._anim.setStartValue(self._k)
+        self._anim.setEndValue(end)
+        self._anim.start()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setOpacity(self._k * self._k)
+        p.setPen(self._fg)
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, self._text)
+
+
 class ChatMessage(QWidget):
     def __init__(self, msg_id, timestamp, original, source_lang, asr_ms, overlay, parent=None, *, tentative=False):
         super().__init__(parent)
@@ -405,15 +451,11 @@ class ChatMessage(QWidget):
         v.setSpacing(1)
         self._main = _WrapLabel()
         v.addWidget(self._main)
-        row = QHBoxLayout()
-        row.setSpacing(10)
         self._sub = _WrapLabel()
-        row.addWidget(self._sub, 1)
-        self._meta = QLabel()
-        self._meta.setFont(ui_font(8))
-        self._meta.setVisible(False)
-        row.addWidget(self._meta, 0, Qt.AlignmentFlag.AlignTop)
-        v.addLayout(row)
+        v.addWidget(self._sub)
+        # Own row so hovering never re-wraps the text.
+        self._meta = _MetaRow(self)
+        v.addWidget(self._meta)
         self.apply_style()
 
     @property
@@ -453,7 +495,11 @@ class ChatMessage(QWidget):
         self._render()
 
     def _color(self, key):
-        return _blend(self._tk[key], self._tk["bg"], max(self._fade, self._intro))
+        fg, bg = self._tk[key], self._tk["bg"]
+        fade = self._fade
+        if fade and key in _FADE_FLOOR:
+            fade = min(fade, fade_limit(fg, bg, _FADE_FLOOR[key]))
+        return _blend(fg, bg, max(fade, self._intro))
 
     def _render(self):
         tk = self._tk
@@ -475,14 +521,12 @@ class ChatMessage(QWidget):
 
     def _render_meta(self):
         show = self._hover and not self._overlay._compact
-        self._meta.setVisible(show)
-        if not show:
-            return
-        bits = [self._timestamp, self._source_lang, f"ASR {self._asr_ms:.0f}ms"]
-        if self._translate_ms:
-            bits.append(f"TL {self._translate_ms:.0f}ms")
-        self._meta.setText("  ".join(bits))
-        _set_sheet(self._meta, f"color: {self._tk['meta']}; background: transparent;")
+        if show:
+            bits = [self._timestamp, self._source_lang, f"ASR {self._asr_ms:.0f}ms"]
+            if self._translate_ms:
+                bits.append(f"TL {self._translate_ms:.0f}ms")
+            self._meta.set_content("  ".join(bits), self._tk["meta"])
+        self._meta.fade_to(show)
 
     def enterEvent(self, e):
         self._hover = True

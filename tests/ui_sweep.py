@@ -109,8 +109,9 @@ control_panel.uninstaller = lambda: None
 control_panel._load_saved_settings = lambda: None
 import tempfile  # noqa: E402
 
-_scratch = tempfile.TemporaryDirectory(dir=ROOT / ".tmp" if (ROOT / ".tmp").is_dir() else None)
+_scratch = tempfile.TemporaryDirectory(dir=ROOT / ".tmp" if (ROOT / ".tmp").is_dir() else None, ignore_cleanup_errors=True)
 main.transcripts_dir = lambda: Path(_scratch.name)
+control_panel.transcripts_dir = main.transcripts_dir
 
 theme.apply_app_font("")
 theme.apply_app_theme({})

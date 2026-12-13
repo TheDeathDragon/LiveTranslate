@@ -23,7 +23,7 @@ Windows 实时音频翻译。LiveTranslate 捕获系统声音（可选混入麦�
 - **本地翻译**: 一键下载 llama.cpp 和翻译模型 (Hy-MT3、HY-MT1.5、GalTransl、Sakura), 免费离线
 - **字幕窗口和 OBS 源**: 描边、动画字幕方便录屏, 也可作为 OBS 浏览器源
 - **Fluent 界面**: 浅色/深色主题、强调色、11 套悬浮窗配色
-- **其他**: 麦克风混音、字幕记录、Anki 制卡、翻译测速、远程 GPU 识别 ([REMOTE_ASR.md](REMOTE_ASR.md))
+- **其他**: 麦克风混音、字幕记录（搜索、导出 TXT/SRT/CSV）、Anki 制卡、翻译测速、远程 GPU 识别 ([REMOTE_ASR.md](REMOTE_ASR.md))
 
 ![设置窗口和悬浮窗配色](screenshot/settings_zh.png)
 

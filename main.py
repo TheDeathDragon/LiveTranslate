@@ -416,8 +416,8 @@ class LiveTranslateApp:
                 self._overlay.set_target_language(self._target_language)
         if "timeout" in settings and self._translator:
             self._translator.set_timeout(settings["timeout"])
-        if "auto_save_transcript" in settings:
-            self._transcript.set_enabled(settings["auto_save_transcript"])
+        if any(k.startswith("transcript_") or k == "auto_save_transcript" for k in settings):
+            self._transcript.configure(settings)
 
     def _mark_asr_unavailable(self, reason: str, client=None):
         with self._asr_lock:
@@ -1475,9 +1475,10 @@ class LiveTranslateApp:
         if _is_noise_segment(seg_len, original_text):
             return
 
-        self._emit_message(original_text, result["language"], asr_ms)
+        self._emit_message(original_text, result["language"], asr_ms, duration=seg_len)
 
-    def _emit_message(self, original_text: str, source_lang: str, asr_ms: float, interim: bool = False):
+    def _emit_message(self, original_text: str, source_lang: str, asr_ms: float, interim: bool = False,
+                      duration: float = 0.0):
         asr_lang_setting = self._panel.get_settings().get("asr_language", "auto") if self._panel else "auto"
         if asr_lang_setting != "auto" and source_lang != asr_lang_setting:
             log.info(
@@ -1494,7 +1495,7 @@ class LiveTranslateApp:
 
         if self._overlay:
             self._overlay.add_message(msg_id, timestamp, original_text, source_lang, asr_ms)
-        self._transcript.write_original(msg_id, timestamp, original_text)
+        self._transcript.write_original(msg_id, timestamp, original_text, source_lang, duration)
 
         target_lang = self._target_language
         subwin = self._subwin if self._subwin and self._subwin.isVisible() else None

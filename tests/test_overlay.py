@@ -175,3 +175,52 @@ def test_auto_scroll_follows_late_growth(ov, qapp):
     ov._messages[9].update_streaming("b " * 200)
     settle()
     assert sb.value() == 0
+
+
+def test_hover_meta_does_not_rewrap_message(ov, qapp):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+    ov.resize(420, 400)
+    ov.show()
+    ov._on_add_message(1, "10:00:00", "This is a long original sentence that has to wrap over several lines here", "en", 80.0)
+    ov._on_update_translation(1, "这是一句很长的译文，需要在悬浮窗里换成好几行才能显示完整的内容", 300.0)
+    qapp.processEvents()
+    msg = ov._messages[1]
+    before = (msg._main.height(), msg._sub.height(), msg._sub.width())
+    qapp.sendEvent(msg, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+    qapp.processEvents()
+    msg._meta._anim.setCurrentTime(msg._meta._anim.duration())
+    qapp.processEvents()
+    assert msg._meta.isVisible() and msg._meta.height() > 0
+    assert (msg._main.height(), msg._sub.height(), msg._sub.width()) == before
+    qapp.sendEvent(msg, QEvent(QEvent.Type.Leave))
+    msg._meta._anim.setCurrentTime(msg._meta._anim.duration())
+    qapp.processEvents()
+    assert not msg._meta.isVisible()
+
+
+def test_schemes_keep_readable_contrast():
+    import theme
+    for name, modes in theme.SCHEMES.items():
+        for mode, p in modes.items():
+            assert theme.contrast(p["text"], p["bg"]) >= 7.0, (name, mode)
+            assert theme.contrast(p["dim"], p["bg"]) >= 4.5, (name, mode)
+            assert theme.contrast(p["meta"], p["bg"]) >= 3.0, (name, mode)
+
+
+def test_retired_scheme_migrates():
+    import theme
+    assert theme.migrate_style({"scheme": "kanagawa"})["scheme"] in theme.SCHEMES
+    assert theme.migrate_style({"preset": "one_dark"})["scheme"] in theme.SCHEMES
+
+
+def test_old_messages_fade_only_to_contrast_floor(ov):
+    import theme
+    from subtitle_overlay import _FADE_FLOOR
+    ov.apply_style({"scheme": "catppuccin", "overlay_mode": "light"})
+    ov._on_add_message(1, "t", "orig", "ja", 1.0)
+    ov._on_update_translation(1, "译文", 1.0)
+    msg = ov._messages[1]
+    msg.set_fade(0.9)
+    for key, floor in _FADE_FLOOR.items():
+        assert theme.contrast(msg._color(key), ov._tk["bg"]) >= floor - 0.05

@@ -23,7 +23,7 @@ It works with anything that plays sound: videos, livestreams, games, voice chat.
 - **Local translation**: one click downloads llama.cpp and a translation model (Hy-MT3, HY-MT1.5, GalTransl, Sakura) for free offline use
 - **Subtitle window and OBS source**: outlined, animated subtitles for screen capture, or an OBS browser source
 - **Fluent interface**: light and dark themes, accent colors, 11 overlay color schemes
-- **Extras**: microphone mix-in, transcript files, Anki cards, translation benchmark, remote GPU recognition ([REMOTE_ASR.md](REMOTE_ASR.md))
+- **Extras**: microphone mix-in, transcript history (search, export TXT/SRT/CSV), Anki cards, translation benchmark, remote GPU recognition ([REMOTE_ASR.md](REMOTE_ASR.md))
 
 ![Settings and overlay color schemes](screenshot/settings_en.png)
 
