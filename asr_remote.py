@@ -1,21 +1,25 @@
 import logging
+import os
 import struct
 
 import httpx
 import numpy as np
 
 log = logging.getLogger("LiveTranslate.ASR.Remote")
+TOKEN_ENV = "LIVETRANS_ASR_TOKEN"
 
 
 class RemoteASREngine:
     """In-process client for asr_server.py that mimics the ASRClient surface."""
 
-    def __init__(self, server_url="http://127.0.0.1:8765", timeout=30.0):
+    def __init__(self, server_url="http://127.0.0.1:8765", timeout=30.0, token=None):
         self._url = server_url.rstrip("/") + "/transcribe"
         self._health_url = server_url.rstrip("/") + "/health"
+        token = token if token is not None else os.environ.get(TOKEN_ENV, "").strip()
+        headers = {"Authorization": f"Bearer {token}"} if token else None
         # no proxy: a proxied LAN/localhost URL returns an error page instead of JSON
         self._client = httpx.Client(
-            timeout=httpx.Timeout(timeout, connect=5.0), trust_env=False
+            timeout=httpx.Timeout(timeout, connect=5.0), trust_env=False, headers=headers
         )
         self.language = None
         try:

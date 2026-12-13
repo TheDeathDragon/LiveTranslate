@@ -77,7 +77,7 @@ from local_agreement import HypothesisBuffer, detokenize, prefix_token_count, to
 from subtitle_overlay import SubtitleOverlay
 from subtitle_window import TENTATIVE_SENTENCE_ID, SubtitleWindow
 import web_subtitles
-from log_window import LogWindow
+from log_window import LogWindow, RedactFilter
 from control_panel import (
     ControlPanel,
     SETTINGS_FILE,
@@ -124,6 +124,8 @@ def setup_logging():
         console_handler.setLevel(logging.INFO)
         console_handler.setFormatter(fmt)
         handlers.append(console_handler)
+    for handler in handlers:
+        handler.addFilter(RedactFilter())
 
     logging.basicConfig(level=logging.DEBUG, handlers=handlers)
 
@@ -2270,6 +2272,9 @@ def main():
         if active_model:
             live_trans._on_model_changed(active_model)
         live_trans.apply_obs_settings(panel.get_settings().get("subtitle_mode") or {})
+        # The first ASR load waits in a nested event loop inside _apply_settings; a modal
+        # dialog opened before it returns would keep the pipeline from activating.
+        QTimer.singleShot(300, _after_start)
 
     QTimer.singleShot(100, _deferred_init)
 
@@ -2286,8 +2291,6 @@ def main():
                 from dialogs import show_whats_new
 
                 show_whats_new(version)
-
-    QTimer.singleShot(800, _after_start)
 
     overlay.cleared.connect(live_trans.clear_subtitles)
 

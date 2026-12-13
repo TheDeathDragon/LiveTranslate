@@ -2,6 +2,7 @@
 
 import copy
 import errno
+import ipaddress
 import json
 import queue
 import re
@@ -13,6 +14,7 @@ from urllib.parse import urlparse
 
 KEEPALIVE_SECONDS = 15
 CLIENT_QUEUE_SIZE = 32
+MAX_CLIENTS = 16
 DEFAULT_PORT = 7355
 
 _KEYFRAMES = """
@@ -325,6 +327,38 @@ def _display_host(host):
     return host or "127.0.0.1"
 
 
+_LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
+
+
+def _host_name(header):
+    header = (header or "").strip().lower()
+    if header.startswith("["):
+        return header[1:].split("]", 1)[0]
+    if header.count(":") == 1:
+        header = header.rsplit(":", 1)[0]
+    return header.rstrip(".")
+
+
+def _is_ip(name):
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _host_allowed(header, bind_host):
+    # Block DNS rebinding: only loopback names, or IP literals when bound to the LAN.
+    name = _host_name(header)
+    if not name:
+        return False
+    if name in _LOOPBACK_NAMES:
+        return True
+    if bind_host in _LOOPBACK_NAMES:
+        return False
+    return name == str(bind_host).lower() or _is_ip(name)
+
+
 def _linger(httpd):
     try:
         httpd.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -338,7 +372,10 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         owner = self.server.owner
-        if path == "/":
+        if not _host_allowed(self.headers.get("Host"), owner.host):
+            self.close_connection = True
+            self._send(403, "text/plain; charset=utf-8", b"forbidden")
+        elif path == "/":
             self._send(200, "text/html; charset=utf-8", owner.page().encode("utf-8"))
         elif path == "/state":
             body = json.dumps(owner.snapshot(), ensure_ascii=False).encode("utf-8")
@@ -353,23 +390,31 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
     def _events(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
+        owner = self.server.owner
+        client_queue = owner.register()
+        if client_queue is None:
+            self.close_connection = True
+            self._send(503, "text/plain; charset=utf-8", b"too many clients")
+            return
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
             self.wfile.write(b": connected\n\n")
             self.wfile.flush()
         except OSError:
+            owner.unregister(client_queue)
+            self.close_connection = True
             return
-        self.server.owner.stream(self)
+        owner.stream(self, client_queue)
 
     def log_message(self, fmt, *args):
         return
@@ -510,10 +555,22 @@ class SubtitleServer:
     def page(self):
         return _PAGE.replace("__BOOT__", _json_embed(self.snapshot()))
 
-    def stream(self, handler):
-        client_queue = queue.Queue(maxsize=CLIENT_QUEUE_SIZE)
+    def register(self):
         with self._lock:
+            if len(self._clients) >= MAX_CLIENTS:
+                return None
+            client_queue = queue.Queue(maxsize=CLIENT_QUEUE_SIZE)
             self._clients.append(client_queue)
+            return client_queue
+
+    def unregister(self, client_queue):
+        with self._lock:
+            try:
+                self._clients.remove(client_queue)
+            except ValueError:
+                pass
+
+    def stream(self, handler, client_queue):
         try:
             while True:
                 try:
@@ -533,11 +590,7 @@ class SubtitleServer:
             pass
         finally:
             handler.close_connection = True
-            with self._lock:
-                try:
-                    self._clients.remove(client_queue)
-                except ValueError:
-                    pass
+            self.unregister(client_queue)
 
     def _apply_locked(self, event):
         kind = event.get("type")

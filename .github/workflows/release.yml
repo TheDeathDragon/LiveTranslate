@@ -30,9 +30,13 @@ jobs:
 
       - name: Resolve version
         shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $v = "${{ inputs.version }}"
-          if (-not $v) { $v = "${{ github.ref_name }}".TrimStart("v") }
+          $v = $env:INPUT_VERSION
+          if (-not $v) { $v = $env:REF_NAME.TrimStart("v") }
+          if ($v -notmatch '^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$') { throw "Invalid version: $v" }
           "VERSION=$v" >> $env:GITHUB_ENV
 
       - name: Install vpk

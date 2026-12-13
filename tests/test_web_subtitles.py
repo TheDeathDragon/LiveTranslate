@@ -13,7 +13,9 @@ import pytest
 
 from web_subtitles import (
     KEEPALIVE_SECONDS,
+    MAX_CLIENTS,
     SubtitleServer,
+    _host_allowed,
     _offer,
     style_to_css,
 )
@@ -139,6 +141,59 @@ def test_client_disconnect_is_removed(srv):
     while threading.active_count() > base + 1 and time.time() < deadline:
         time.sleep(0.05)
     assert threading.active_count() <= base + 1
+
+
+def _raw(port, path, host):
+    sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+    sock.settimeout(2)
+    sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+    data = sock.recv(4096)
+    return sock, data
+
+
+def test_no_cors_and_rebinding_host_rejected(srv):
+    assert srv.start("127.0.0.1", 0) is True
+    _, headers, _ = _get(srv, "/state")
+    assert "Access-Control-Allow-Origin" not in headers
+    for path in ("/", "/state", "/events"):
+        sock, data = _raw(srv.port, path, f"evil.example:{srv.port}")
+        sock.close()
+        assert data.startswith(b"HTTP/1.1 403")
+    sock, data = _raw(srv.port, "/state", f"localhost:{srv.port}")
+    sock.close()
+    assert data.startswith(b"HTTP/1.1 200")
+    assert b"Access-Control-Allow-Origin" not in data
+
+
+def test_host_allowed_rules():
+    assert _host_allowed("127.0.0.1:7355", "127.0.0.1")
+    assert _host_allowed("localhost", "127.0.0.1")
+    assert _host_allowed("[::1]:7355", "127.0.0.1")
+    assert not _host_allowed("192.168.1.5:7355", "127.0.0.1")
+    assert not _host_allowed("", "127.0.0.1")
+    assert not _host_allowed(None, "0.0.0.0")
+    assert _host_allowed("192.168.1.5:7355", "0.0.0.0")
+    assert not _host_allowed("rebind.example:7355", "0.0.0.0")
+
+
+def test_sse_client_cap(srv):
+    assert srv.start("127.0.0.1", 0, keepalive=0.2) is True
+    socks = []
+    try:
+        for _ in range(MAX_CLIENTS):
+            sock, data = _raw(srv.port, "/events", "127.0.0.1")
+            socks.append(sock)
+            assert data.startswith(b"HTTP/1.1 200")
+        deadline = time.time() + 2
+        while srv.client_count < MAX_CLIENTS and time.time() < deadline:
+            time.sleep(0.02)
+        sock, data = _raw(srv.port, "/events", "127.0.0.1")
+        sock.close()
+        assert data.startswith(b"HTTP/1.1 503")
+        assert srv.client_count == MAX_CLIENTS
+    finally:
+        for sock in socks:
+            sock.close()
 
 
 def test_keepalive_comment(srv):

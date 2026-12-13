@@ -391,3 +391,19 @@ def test_silero_onnx_must_match_pinned_release(tmp_path):
     pinned = tmp_path / "v6.onnx"
     pinned.write_bytes(b"x" * model_manager.SILERO_ONNX_SIZE)
     assert model_manager._silero_onnx_ready(pinned)
+
+
+def test_every_sherpa_model_pins_hashes():
+    import re
+
+    for profile in mm.SHERPA_MODELS.values():
+        for key in ("sha256", "tokens_sha256"):
+            assert re.fullmatch(r"[0-9a-f]{64}", profile.get(key) or ""), key
+
+
+def test_clean_text_drops_word_piece_spaces_in_japanese_only():
+    from asr_sherpa import clean_sensevoice_text
+
+    assert clean_sensevoice_text("<|ja|><|NEUTRAL|>漫画 を 買い ました 。 OK です") == ("漫画を買いました。 OK です", "ja")
+    assert clean_sensevoice_text("<|ko|>안녕하세요 반갑습니다") == ("안녕하세요 반갑습니다", "ko")
+    assert clean_sensevoice_text("<|en|>Go makes a cute spit.") == ("Go makes a cute spit.", "en")

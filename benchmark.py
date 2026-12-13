@@ -3,7 +3,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from translator import Translator
+from translator import Translator, format_translate_error
 
 BENCH_SENTENCES = {
     "ja": [
@@ -112,7 +112,9 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
             }
 
         except Exception as e:
-            err_msg = str(e).split("\n")[0][:120]
+            err_msg = format_translate_error(
+                e, model=m.get("model", ""), api_base=m.get("api_base", ""), timeout=timeout_s
+            )
             lines.append(f"  FAILED: {err_msg}")
             result_callback("\n".join(lines))
             return {

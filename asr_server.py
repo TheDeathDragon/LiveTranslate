@@ -7,7 +7,10 @@ engine at it (Settings -> VAD/ASR -> Remote ASR Server URL). The client
 back the transcription as JSON.
 
     pip install faster-whisper fastapi uvicorn numpy
-    python asr_server.py --host 0.0.0.0 --port 8765 --model large-v3 --device cuda --compute-type float16
+    python asr_server.py --host 0.0.0.0 --port 8765 --token <secret> --model large-v3 --device cuda --compute-type float16
+
+The default bind is 127.0.0.1. Bind to 0.0.0.0 only on a trusted network and set
+--token, which then requires `Authorization: Bearer <token>` on every request.
 
 Notes:
 - For CUDA, faster-whisper/CTranslate2 needs the CUDA 12 cuBLAS and cuDNN 9
@@ -19,6 +22,7 @@ Notes:
 
 import argparse
 import asyncio
+import hmac
 import logging
 import struct
 import time
@@ -37,6 +41,38 @@ app = FastAPI(title="Remote ASR Server")
 _model: WhisperModel = None
 # Serialize GPU access: the model can only run one transcription at a time.
 _gpu_lock = asyncio.Lock()
+MAX_BODY_BYTES = 16 * 1024 * 1024
+
+
+def _token_ok(header, token):
+    if not token:
+        return True
+    scheme, _, value = (header or "").partition(" ")
+    return scheme.lower() == "bearer" and hmac.compare_digest(value.strip().encode(), token.encode())
+
+
+@app.middleware("http")
+async def _auth(request: Request, call_next):
+    token = getattr(getattr(app.state, "args", None), "token", None)
+    if not _token_ok(request.headers.get("authorization"), token):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return await call_next(request)
+
+
+async def _read_body(request: Request):
+    length = request.headers.get("content-length")
+    if length is not None:
+        try:
+            if int(length) > MAX_BODY_BYTES:
+                return None
+        except ValueError:
+            return None
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY_BYTES:
+            return None
+    return bytes(body)
 
 
 @app.on_event("startup")
@@ -88,7 +124,9 @@ def _run_transcription(audio: np.ndarray, language):
 @app.post("/transcribe")
 async def transcribe(request: Request):
     """Accept raw float32 PCM audio at 16kHz mono. Return transcription."""
-    request_body = await request.body()
+    request_body = await _read_body(request)
+    if request_body is None:
+        return JSONResponse({"error": "body too large"}, status_code=413)
     try:
         language, audio = _parse_request(request_body)
     except (ValueError, struct.error) as e:
@@ -126,11 +164,12 @@ async def health():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Remote ASR Server")
-    parser.add_argument("--host", default="0.0.0.0", help="Bind address")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (0.0.0.0 only on trusted networks)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port")
     parser.add_argument("--model", default="medium", help="Whisper model size")
     parser.add_argument("--device", default="cuda", help="Device: cuda or cpu")
     parser.add_argument("--compute-type", default="float16", help="Compute type")
+    parser.add_argument("--token", default=None, help="Require Authorization: Bearer <token>")
     args = parser.parse_args()
 
     app.state.args = args

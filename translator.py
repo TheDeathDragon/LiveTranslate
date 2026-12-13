@@ -374,7 +374,7 @@ class Translator:
         if self._overrides:
             log.info(f"Translator overrides: {self._overrides}")
         if self._extra_body:
-            log.info(f"Translator extra_body: {self._extra_body}")
+            log.info(f"Translator extra_body keys: {sorted(self._extra_body)}")
         self._system_prompt_template = system_prompt or DEFAULT_PROMPT
         self._context_turns = 0
         self._history = []  # (source_text, translated_text)

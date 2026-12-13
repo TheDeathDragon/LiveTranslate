@@ -117,3 +117,26 @@ def test_log_toggle_grows_by_log_height_once():
     assert down.height() == before
     down.close()
     down.deleteLater()
+
+
+def test_whats_new_does_not_block_an_outer_nested_loop(monkeypatch):
+    import time
+
+    import changelog
+    import dialogs
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    monkeypatch.setattr(changelog, "load", lambda lang: [("2026-12-08", ["New: detail"])])
+    shown = []
+    loop = QEventLoop()
+    QTimer.singleShot(10, lambda: shown.append(dialogs.show_whats_new("1.0.0")))
+    QTimer.singleShot(200, loop.quit)
+    guard = QTimer()
+    guard.setSingleShot(True)
+    guard.timeout.connect(lambda: [w.close() for w in app.topLevelWidgets() if isinstance(w, dialogs.ChangelogDialog)])
+    guard.start(3000)
+    started = time.perf_counter()
+    loop.exec()
+    assert time.perf_counter() - started < 1.5
+    assert shown and shown[0].isVisible() and not shown[0].isModal()
+    shown[0].close()

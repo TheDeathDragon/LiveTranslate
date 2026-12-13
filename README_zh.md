@@ -25,6 +25,8 @@ Windows 实时音频翻译。LiveTranslate 捕获系统声音（可选混入麦�
 - **Fluent 界面**: 浅色/深色主题、强调色、11 套悬浮窗配色
 - **其他**: 麦克风混音、字幕记录、Anki 制卡、翻译测速、远程 GPU 识别 ([REMOTE_ASR.md](REMOTE_ASR.md))
 
+![设置窗口和悬浮窗配色](screenshot/settings_zh.png)
+
 ## 安装
 
 1. 从 [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases) 下载 `LiveTranslate-stable-Setup.exe` 并运行。不需要 Python, 不需要管理员权限, 安装到 `%LocalAppData%\LiveTranslate`。

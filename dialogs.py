@@ -994,12 +994,21 @@ class ChangelogDialog(FluentDialog):
             QDesktopServices.openUrl(url)
 
 
+_whats_new = None
+
+
 def show_whats_new(version):
     import changelog
 
     latest = changelog.load(get_lang())[:1]
-    if latest:
-        ChangelogDialog(t("whats_new_title").format(version=version), latest, None, "", 1).exec()
+    if not latest:
+        return None
+    global _whats_new
+    dlg = ChangelogDialog(t("whats_new_title").format(version=version), latest, None, "", 1)
+    dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dlg.show()
+    _whats_new = dlg
+    return dlg
 
 
 def show_changelog(parent=None, version=""):

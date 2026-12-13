@@ -1,4 +1,5 @@
 import logging
+import re
 from html import escape
 
 from PySide6.QtCore import Signal, Slot
@@ -16,6 +17,37 @@ from qfluentwidgets.common.config import qconfig
 
 from i18n import t
 from ui_kit import combo, switch
+
+_SECRETS = (
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), "sk-***"),
+    (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=\-]+", re.IGNORECASE), r"\1***"),
+    (re.compile(r"\b([A-Za-z][A-Za-z0-9+.\-]*://)[^\s/@]+@"), r"\1***@"),
+)
+
+
+def redact(text: str) -> str:
+    for pattern, repl in _SECRETS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+class RedactFilter(logging.Filter):
+    """Masks API keys, bearer tokens and URL credentials in log output."""
+
+    def filter(self, record):
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        record.msg = redact(message)
+        record.args = None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = redact(record.exc_text)
+        if record.stack_info:
+            record.stack_info = redact(record.stack_info)
+        return True
 
 
 def _tone(level: int, text: str) -> str:
@@ -208,6 +240,7 @@ class LogWindow(FluentWidget):
     def get_handler(self):
         handler = QLogHandler(self.log_signal)
         handler.setLevel(logging.DEBUG)
+        handler.addFilter(RedactFilter())
         handler.setFormatter(
             logging.Formatter(
                 "%(asctime)s [%(levelname)s] %(name)s: %(message)s",

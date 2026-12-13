@@ -14,7 +14,8 @@
 - Anki cards: add words or sentences from the overlay to Anki
 - High refresh rate: all UI animations (overlay, subtitle window, settings combo boxes, menus, page transitions and smooth scrolling) run at the monitor refresh rate (such as 144/165/240 Hz) instead of a fixed 60 fps
 - Single instance: launching again brings the running app forward instead of starting a second copy that fights over audio and ports
-- Fixes: the subtitle window stayed empty when the spoken language equals the target language (#56 #57); blank windows flashed at startup and while loading models; after a failed model download any settings change reopened the download (#50); local model downloads ignored the proxy setting; audio could stutter while following the system default device
+- Fixes: the subtitle window stayed empty when the spoken language equals the target language (#56 #57); blank windows flashed at startup and while loading models; after a failed model download any settings change reopened the download (#50); local model downloads ignored the proxy setting; audio could stutter while following the system default device; a cancelled model download kept running and left a process behind after quit; a failed update closed the app; settings changed just before quitting were lost
+- Security: other web pages can no longer read subtitles from the OBS source; logs hide API keys; the remote ASR server listens on localhost by default and accepts an access token
 - High DPI: the subtitle window redraws at the new scale when moved between monitors with different scaling
 - Uninstall and cleanup: the installed app can be uninstalled from Settings > System, or you can delete only the models to free space; the interface uses system fonts and no longer downloads fonts
 

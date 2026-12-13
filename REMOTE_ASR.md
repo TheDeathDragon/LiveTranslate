@@ -17,7 +17,7 @@ Requires Python 3.10+ and an NVIDIA GPU. Copy `asr_server.py` from this reposito
 ```bash
 pip install faster-whisper fastapi uvicorn numpy
 
-python asr_server.py --host 0.0.0.0 --port 8765 \
+python asr_server.py --host 0.0.0.0 --port 8765 --token <secret> \
     --model large-v3 --device cuda --compute-type float16
 ```
 
@@ -29,7 +29,22 @@ first run.
 When the log shows `Uvicorn running on http://0.0.0.0:8765`, it's ready:
 
 ```bash
-curl http://localhost:8765/health      # {"status":"ok","model":"large-v3"}
+curl -H "Authorization: Bearer <secret>" http://localhost:8765/health      # {"status":"ok","model":"large-v3"}
+```
+
+### Security
+
+The server has no TLS and, without `--token`, no authentication. By default it
+binds to `127.0.0.1` (same machine only). Bind to `0.0.0.0` only on a trusted
+network, and always set `--token`: every request must then carry
+`Authorization: Bearer <secret>`, otherwise it gets `401`. Request bodies over
+16 MB are rejected with `413`.
+
+LiveTranslate sends the token from the `LIVETRANS_ASR_TOKEN` environment
+variable (set it for your Windows user, then restart LiveTranslate):
+
+```powershell
+setx LIVETRANS_ASR_TOKEN "<secret>"
 ```
 
 ### CUDA libraries
@@ -66,7 +81,7 @@ After=network-online.target
 User=youruser
 WorkingDirectory=/home/youruser
 Environment=HF_ENDPOINT=https://hf-mirror.com
-ExecStart=/usr/bin/python3 -u /home/youruser/asr_server.py --host 0.0.0.0 --port 8765 --model large-v3 --device cuda --compute-type float16
+ExecStart=/usr/bin/python3 -u /home/youruser/asr_server.py --host 0.0.0.0 --port 8765 --token <secret> --model large-v3 --device cuda --compute-type float16
 Restart=on-failure
 
 [Install]

@@ -145,7 +145,7 @@ SHERPA_MODELS = {
         "display_name": "Paraformer zh int8",
         "kind": "paraformer",
         "modelscope_ids": [
-            "csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09",
+            "pengzhendong/sherpa-onnx-paraformer-zh-small",
         ],
         "huggingface_id": "csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09",
         "github_asset": "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
@@ -153,7 +153,8 @@ SHERPA_MODELS = {
         "model_alternates": ["model.onnx"],
         "tokens_filename": "tokens.txt",
         "allow_patterns": ["model.int8.onnx", "model.onnx", "tokens.txt"],
-        "sha256": None,
+        "sha256": "3ef6c19369b912f7caf3cef8e545c5ccd1a33d9d7ec792a46668dc41c4b229ec",
+        "tokens_sha256": "4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa",
         "estimated_bytes": 80_000_000,
         "min_bytes": 5_000_000,
     },

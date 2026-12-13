@@ -25,6 +25,8 @@ It works with anything that plays sound: videos, livestreams, games, voice chat.
 - **Fluent interface**: light and dark themes, accent colors, 11 overlay color schemes
 - **Extras**: microphone mix-in, transcript files, Anki cards, translation benchmark, remote GPU recognition ([REMOTE_ASR.md](REMOTE_ASR.md))
 
+![Settings and overlay color schemes](screenshot/settings_en.png)
+
 ## Install
 
 1. Download `LiveTranslate-stable-Setup.exe` from [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases) and run it. No Python or admin rights needed; it installs to `%LocalAppData%\LiveTranslate`.

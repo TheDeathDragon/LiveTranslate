@@ -24,6 +24,9 @@ _PROVIDER_CACHE: tuple[str, ...] | None = None
 _CJK_RE = re.compile(
     r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u3000-\u303f\uff00-\uffef]"
 )
+_HAN_KANA = r"\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\u3000-\u303f\uff00-\uffef"
+# SenseVoice word pieces leave spaces inside Japanese text; Korean keeps its spaces.
+_HAN_KANA_GAP_RE = re.compile(rf"(?<=[{_HAN_KANA}])\s+(?=[{_HAN_KANA}])")
 
 
 def merge_token_timestamps(
@@ -103,7 +106,7 @@ def clean_sensevoice_text(raw: str) -> tuple[str, str]:
             detected = lang
             text = text.replace(tag, "")
             break
-    text = _TAG_RE.sub("", text).strip()
+    text = _HAN_KANA_GAP_RE.sub("", _TAG_RE.sub("", text)).strip()
     return text, detected
 
 
