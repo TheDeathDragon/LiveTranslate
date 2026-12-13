@@ -104,6 +104,17 @@ $env:QT_QPA_PLATFORM = "offscreen"; .venv\Scripts\python.exe -m pytest -q tests
 
 Releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed. See [packaging/README.md](packaging/README.md) for local builds. Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Committers and reviewers: [TheDeathDragon](https://github.com/TheDeathDragon)
+- Approvers: [TheDeathDragon](https://github.com/TheDeathDragon)
+
+Windows releases are built from this repository by GitHub Actions ([release.yml](.github/workflows/release.yml)), and each signing request is approved manually. Releases published before signing was set up are unsigned.
+
+Privacy: see [PRIVACY.md](PRIVACY.md). The app sends data only to services you configure or use (translation API, model downloads, update check) and has no telemetry.
+
 ## Changelog
 
 [English](i18n/CHANGELOG_en.md) | [中文](i18n/CHANGELOG_zh.md)

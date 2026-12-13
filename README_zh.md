@@ -104,6 +104,17 @@ $env:QT_QPA_PLATFORM = "offscreen"; .venv\Scripts\python.exe -m pytest -q tests
 
 推送 `vX.Y.Z` 标签后 GitHub Actions 会自动打包发布, 本地打包详见 [packaging/README.md](packaging/README.md)。参与贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
+## 代码签名策略
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- 提交与审核：[TheDeathDragon](https://github.com/TheDeathDragon)
+- 签名审批：[TheDeathDragon](https://github.com/TheDeathDragon)
+
+Windows 安装包由 GitHub Actions 从本仓库构建（[release.yml](.github/workflows/release.yml)），每次签名都需要人工批准。启用签名之前发布的版本没有签名。
+
+隐私：见 [PRIVACY.md](PRIVACY.md)。程序只向你配置或使用的服务发送数据（翻译 API、模型下载、检查更新），没有遥测。
+
 ## 更新日志
 
 [中文](i18n/CHANGELOG_zh.md) | [English](i18n/CHANGELOG_en.md)
