@@ -2,6 +2,8 @@ from PySide6.QtCore import Qt, Signal, QRectF
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QVBoxLayout, QWidget
 from qframelesswindow import FramelessDialog, TitleBarButton
+from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
+from shiboken6 import isValid
 from qfluentwidgets import (
     Action,
     BodyLabel,
@@ -23,6 +25,16 @@ from qfluentwidgets import (
     isDarkTheme,
     qconfig,
 )
+
+
+def _title_button_release(self, e):
+    QAbstractButton.mouseReleaseEvent(self, e)
+    # The library only clears PRESSED on leave, so minimize/close left the title bar undraggable
+    if isValid(self):
+        self.setState(TitleBarButtonState.HOVER if self.underMouse() else TitleBarButtonState.NORMAL)
+
+
+TitleBarButton.mouseReleaseEvent = _title_button_release
 
 
 def _muted(label):
