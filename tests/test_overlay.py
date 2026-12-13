@@ -3,6 +3,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from subtitle_overlay import SubtitleOverlay
@@ -178,7 +180,6 @@ def test_auto_scroll_follows_late_growth(ov, qapp):
 
 
 def test_hover_meta_does_not_rewrap_message(ov, qapp):
-    from PySide6.QtCore import QEvent, QPointF
     from PySide6.QtGui import QEnterEvent
     ov.resize(420, 400)
     ov.show()
@@ -224,3 +225,92 @@ def test_old_messages_fade_only_to_contrast_floor(ov):
     msg.set_fade(0.9)
     for key, floor in _FADE_FLOOR.items():
         assert theme.contrast(msg._color(key), ov._tk["bg"]) >= floor - 0.05
+
+
+def _mouse(target, kind, x, y):
+    pos = QPointF(x, y)
+    left = Qt.MouseButton.LeftButton
+    none = Qt.MouseButton.NoButton
+    button = none if kind == QEvent.Type.MouseMove else left
+    buttons = none if kind == QEvent.Type.MouseButtonRelease else left
+    event = QMouseEvent(kind, pos, pos, button, buttons, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(target, event)
+
+
+@pytest.fixture
+def screens(monkeypatch):
+    from unittest.mock import Mock
+
+    screens = [Mock() for _ in range(3)]
+    screens[0].availableGeometry.return_value = QRect(0, 0, 1200, 900)
+    screens[1].availableGeometry.return_value = QRect(1200, 0, 800, 600)
+    screens[2].availableGeometry.return_value = QRect(-1000, -200, 1000, 800)
+    app = Mock()
+    app.screens.return_value = screens
+    app.primaryScreen.return_value = screens[0]
+    app.screenAt.side_effect = lambda p: next((s for s in screens if s.availableGeometry().contains(p)), None)
+    monkeypatch.setattr("subtitle_overlay.QApplication", app)
+    return screens
+
+
+def test_drag_preserves_size_across_screens_and_delayed_resize(ov, screens):
+    ov.resize(750, 520)
+    ov.move(50, 50)
+    ov.show()
+    _mouse(ov._header, QEvent.Type.MouseButtonPress, 60, 60)
+    for x, y in [(1150, 100), (1300, 100), (-800, -100)]:
+        _mouse(ov._header, QEvent.Type.MouseMove, x, y)
+        assert ov.geometry() == QRect(x - 10, y - 10, 750, 520)
+    ov.resize(625, 433)
+    assert ov.size() == QSize(750, 520)
+    _mouse(ov._header, QEvent.Type.MouseMove, -400, 800)  # Gap between displays.
+    assert ov.pos() == QPoint(-810, -110)
+    _mouse(ov._header, QEvent.Type.MouseButtonRelease, -800, -100)
+    ov.resize(900, 624)
+    assert ov.size() == QSize(750, 520)
+
+
+def test_grip_changes_both_dimensions_and_limits_oversized_resizes(ov, screens):
+    ov.move(100, 100)
+    ov.show()
+    _mouse(ov._grip, QEvent.Type.MouseButtonPress, 660, 520)
+    _mouse(ov._grip, QEvent.Type.MouseMove, 5000, 5000)
+    assert ov.size() == QSize(960, 720)
+    _mouse(ov._grip, QEvent.Type.MouseMove, 720, 550)
+    _mouse(ov._grip, QEvent.Type.MouseButtonRelease, 720, 550)
+    assert ov.size() == QSize(620, 450)
+    ov.resize(744, 540)
+    assert ov.size() == QSize(620, 450)
+
+
+def test_restore_preserves_cross_screen_geometry(ov, screens):
+    ov.restore_geometry(1140, 90, 900, 700)
+    assert ov.geometry() == QRect(1140, 90, 900, 700)
+
+
+@pytest.mark.parametrize("x, y, width, height", [
+    (1300, 100, 20000, 16000),
+    (50000, 50000, 900, 700),
+    (None, None, "invalid", None),
+    (10**12, -10**12, 10**12, 10**12),
+])
+def test_restore_recovers_invalid_geometry(ov, screens, x, y, width, height):
+    ov.restore_geometry(x, y, width, height)
+    screen = screens[1] if x == 1300 else screens[0]
+    bounds = screen.availableGeometry()
+    assert bounds.contains(ov.geometry())
+    assert ov.width() <= bounds.width() * 4 // 5
+    assert ov.height() <= bounds.height() * 4 // 5
+
+
+def test_compact_mode_changes_height_without_losing_preferred_size(ov):
+    ov.resize(560, 400)
+    ov.show()
+    ov.toggle_mode()
+    ov._mode_anim.setCurrentTime(ov._mode_anim.duration())
+    assert ov.size() == QSize(560, 160)
+    ov.resize(672, 192)
+    assert ov.size() == QSize(560, 160)
+    ov.toggle_mode()
+    ov._mode_anim.setCurrentTime(ov._mode_anim.duration())
+    assert ov.size() == QSize(560, 400)

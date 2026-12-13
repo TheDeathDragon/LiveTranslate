@@ -2257,19 +2257,10 @@ def main():
         overlay.set_models(saved.get("models", []), saved.get("active_model", 0))
         overlay.set_target_language(saved.get("target_language", "zh"))
         overlay.set_source_language(saved.get("asr_language", "auto"))
-        ox = saved.get("overlay_x")
-        oy = saved.get("overlay_y")
-        ow = saved.get("overlay_w")
-        oh = saved.get("overlay_h")
-        if ox is not None and oy is not None:
-            if SubtitleWindow._is_pos_visible(ox, oy):
-                overlay.move(ox, oy)
-            else:
-                screen = QApplication.primaryScreen()
-                geo = screen.availableGeometry()
-                overlay.move(geo.right() - overlay.width() - 20, geo.bottom() - overlay.height() - 60)
-        if ow and oh:
-            overlay.resize(ow, oh)
+        overlay.restore_geometry(
+            saved.get("overlay_x"), saved.get("overlay_y"),
+            saved.get("overlay_w"), saved.get("overlay_h"),
+        )
     overlay.show()
     app.processEvents()
 
