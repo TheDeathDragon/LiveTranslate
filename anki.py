@@ -1,5 +1,6 @@
 import html
 import logging
+import re
 
 import httpx
 
@@ -19,13 +20,24 @@ class AnkiClient:
         self._url = url or DEFAULT_URL
         self._client = httpx.Client(timeout=timeout, trust_env=False, transport=transport)
 
+    def close(self):
+        self._client.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
     def _call(self, action: str, **params):
         try:
             r = self._client.post(self._url, json={"action": action, "version": 6, "params": params})
             r.raise_for_status()
             data = r.json()
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise AnkiError(f"AnkiConnect unreachable at {self._url}: {e}") from e
+        except ValueError as e:
+            raise AnkiError(f"not an AnkiConnect response at {self._url}") from e
         if not isinstance(data, dict) or "error" not in data:
             raise AnkiError("unexpected AnkiConnect response")
         if data["error"]:
@@ -56,10 +68,11 @@ class AnkiClient:
 
 
 def render(template: str, values: dict) -> str:
-    out = template or ""
-    for k, v in values.items():
-        out = out.replace("{" + k + "}", html.escape(str(v), quote=False))
-    return out
+    def sub(m):
+        key = m.group(1)
+        return html.escape(str(values[key]), quote=False) if key in values else m.group(0)
+
+    return re.sub(r"\{(\w+)\}", sub, template or "")
 
 
 def build_fields(field_names: list[str], front: str, back: str, values: dict) -> dict:
@@ -75,10 +88,10 @@ def build_fields(field_names: list[str], front: str, back: str, values: dict) ->
 def add_card(settings: dict, word: str, sentence: str, translation: str, time: str = "", transport=None) -> int:
     deck = settings.get("anki_deck") or "Default"
     model = settings.get("anki_model") or "Basic"
-    client = AnkiClient(settings.get("anki_url") or DEFAULT_URL, transport=transport)
-    names = client.field_names(model)
     values = {"word": word or sentence, "sentence": sentence, "translation": translation, "time": time}
-    fields = build_fields(names, settings.get("anki_front", DEFAULT_FRONT), settings.get("anki_back", DEFAULT_BACK), values)
-    note_id = client.add_note(deck, model, fields)
+    with AnkiClient(settings.get("anki_url") or DEFAULT_URL, transport=transport) as client:
+        names = client.field_names(model)
+        fields = build_fields(names, settings.get("anki_front", DEFAULT_FRONT), settings.get("anki_back", DEFAULT_BACK), values)
+        note_id = client.add_note(deck, model, fields)
     log.info(f"Anki note added: {note_id} ({deck}/{model})")
     return note_id

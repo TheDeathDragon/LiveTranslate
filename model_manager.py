@@ -1031,12 +1031,13 @@ def _sherpa_modelscope_http(model_id: str, profile: dict, dest: Path, proxy: str
     from local_mt import download
 
     dest.mkdir(parents=True, exist_ok=True)
-    for name in (profile["model_filename"], profile["tokens_filename"]):
+    files = ((profile["model_filename"], profile.get("sha256")), (profile["tokens_filename"], profile.get("tokens_sha256")))
+    for name, sha in files:
         sources = [
             f"https://www.modelscope.cn/models/{model_id}/resolve/master/{name}",
             f"https://modelscope.cn/models/{model_id}/resolve/master/{name}",
         ]
-        download(sources, dest / name, proxy=proxy, first_connect_timeout=8)
+        download(sources, dest / name, sha256=sha, proxy=proxy, first_connect_timeout=8)
 
 
 def _sherpa_from_modelscope(profile: dict, dest: Path, proxy: str) -> None:

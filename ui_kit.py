@@ -3,15 +3,22 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QVBoxLayout, QWidget
 from qframelesswindow import FramelessDialog, TitleBarButton
 from qfluentwidgets import (
+    Action,
     BodyLabel,
     CaptionLabel,
+    CheckableMenu,
+    CheckableSystemTrayMenu,
     ComboBox,
+    FluentIcon,
     FluentStyleSheet,
     FluentTitleBar,
+    MenuIndicatorType,
+    RoundMenu,
     SimpleCardWidget,
     SmoothScrollArea,
     StrongBodyLabel,
     SwitchButton,
+    SystemTrayMenu,
     TitleLabel,
     isDarkTheme,
     qconfig,
@@ -120,6 +127,47 @@ def combo(items, current=None, min_width=200):
 
 def muted(label):
     return _muted(label)
+
+
+def menu(parent=None, radio=None, tray=False):
+    if radio is None:
+        return (SystemTrayMenu if tray else RoundMenu)(parent=parent)
+    kind = MenuIndicatorType.RADIO if radio else MenuIndicatorType.CHECK
+    return (CheckableSystemTrayMenu if tray else CheckableMenu)(parent=parent, indicatorType=kind)
+
+
+def menu_action(menu, text, slot=None, icon=None, checked=None):
+    a = Action(getattr(FluentIcon, icon), text, menu) if icon else Action(text, menu)
+    if checked is not None:
+        a.setCheckable(True)
+        a.setChecked(checked)
+    if slot is not None:
+        a.triggered.connect(slot)
+    menu.addAction(a)
+    return a
+
+
+def submenu(parent_menu, title, icon=None, radio=None):
+    sub = menu(parent_menu, radio)
+    sub.setTitle(title)
+    if icon:
+        # The enum (not a QIcon) keeps the icon following theme changes in long-lived menus.
+        sub.setIcon(getattr(FluentIcon, icon))
+    parent_menu.addMenu(sub)
+    return sub
+
+
+def fit_submenus(menu):
+    # CheckableMenu widens action rows for the indicator but not submenu rows, so long titles hit the arrow.
+    if not isinstance(menu, CheckableMenu):
+        return
+    rows = (menu.view.item(i) for i in range(menu.view.count()))
+    need = max((r.sizeHint().width() + 48 for r in rows if isinstance(r.data(Qt.ItemDataRole.UserRole), RoundMenu)),
+               default=0)
+    if need > menu.view.minimumWidth():
+        menu.view.setMinimumWidth(need)
+        menu.view.adjustSize()
+        menu.adjustSize()
 
 
 class Swatch(QAbstractButton):

@@ -153,7 +153,7 @@ def _price_box() -> DoubleSpinBox:
     box.setRange(0, 999)
     box.setDecimals(2)
     box.setSuffix(t("price_suffix"))
-    box.setSpecialValueText("—")
+    box.setSpecialValueText("-")
     box.setMinimumWidth(140)
     return box
 

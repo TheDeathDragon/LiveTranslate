@@ -105,10 +105,11 @@ PROMPT_PRESETS = {
 
 
 def make_openai_client(
-    api_base: str, api_key: str, proxy: str = "none", timeout=None
+    api_base: str, api_key: str, proxy: str = "none", timeout=None, max_retries=0
 ) -> OpenAI:
     # openai 3.x rejects an empty key; keyless servers (Ollama, llama.cpp) accept any value
-    kwargs = {"base_url": api_base, "api_key": api_key or "none"}
+    # SDK retries would multiply the timeout; a late subtitle is useless, the next sentence retries
+    kwargs = {"base_url": api_base, "api_key": api_key or "none", "max_retries": max_retries}
     if timeout is not None:
         kwargs["timeout"] = httpx.Timeout(timeout, connect=5.0)
     if proxy == "system":
@@ -118,6 +119,16 @@ def make_openai_client(
     else:
         kwargs["http_client"] = httpx.Client(proxy=proxy)
     return OpenAI(**kwargs)
+
+
+def _close_stream(stream):
+    close = getattr(stream, "close", None)
+    if close is None:
+        return
+    try:
+        close()
+    except Exception as e:
+        log.debug(f"Translation stream close failed: {e}")
 
 
 def _close_client(client):
@@ -577,21 +588,23 @@ class Translator:
 
         deadline = time.monotonic() + self._timeout
         chunks = []
-        for chunk in stream:
-            if time.monotonic() > deadline:
-                stream.close()
-                raise TimeoutError(
-                    f"Translation exceeded {self._timeout}s total timeout"
-                )
-            if hasattr(chunk, "usage") and chunk.usage:
-                self._last_prompt_tokens = chunk.usage.prompt_tokens or 0
-                self._last_completion_tokens = chunk.usage.completion_tokens or 0
-            if chunk.choices:
-                delta = chunk.choices[0].delta
-                if delta.content:
-                    chunks.append(delta.content)
-                    if not self._json_response:
-                        yield "".join(chunks)
+        try:
+            for chunk in stream:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(
+                        f"Translation exceeded {self._timeout}s total timeout"
+                    )
+                if hasattr(chunk, "usage") and chunk.usage:
+                    self._last_prompt_tokens = chunk.usage.prompt_tokens or 0
+                    self._last_completion_tokens = chunk.usage.completion_tokens or 0
+                if chunk.choices:
+                    delta = chunk.choices[0].delta
+                    if delta.content:
+                        chunks.append(delta.content)
+                        if not self._json_response:
+                            yield "".join(chunks)
+        finally:
+            _close_stream(stream)
         result = "".join(chunks).strip()
         if self._json_response:
             result = self._extract_json_translation(result)
@@ -668,19 +681,21 @@ class Translator:
 
         deadline = time.monotonic() + self._timeout
         chunks = []
-        for chunk in stream:
-            if time.monotonic() > deadline:
-                stream.close()
-                raise TimeoutError(
-                    f"Translation exceeded {self._timeout}s total timeout"
-                )
-            if hasattr(chunk, "usage") and chunk.usage:
-                self._last_prompt_tokens = chunk.usage.prompt_tokens or 0
-                self._last_completion_tokens = chunk.usage.completion_tokens or 0
-            if chunk.choices:
-                delta = chunk.choices[0].delta
-                if delta.content:
-                    chunks.append(delta.content)
+        try:
+            for chunk in stream:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(
+                        f"Translation exceeded {self._timeout}s total timeout"
+                    )
+                if hasattr(chunk, "usage") and chunk.usage:
+                    self._last_prompt_tokens = chunk.usage.prompt_tokens or 0
+                    self._last_completion_tokens = chunk.usage.completion_tokens or 0
+                if chunk.choices:
+                    delta = chunk.choices[0].delta
+                    if delta.content:
+                        chunks.append(delta.content)
+        finally:
+            _close_stream(stream)
         result = "".join(chunks).strip()
         if self._json_response:
             result = self._extract_json_translation(result)

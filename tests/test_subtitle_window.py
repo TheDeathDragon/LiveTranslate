@@ -264,3 +264,154 @@ def test_shows_original_follows_enabled_lines(qapp):
     win._settings["lines"][0]["enabled"] = True
     assert win.shows_original() is True
     win.close()
+
+
+def _fm(qapp, size=20):
+    from PySide6.QtGui import QFont
+    return QFontMetrics(QFont("Microsoft YaHei UI", size))
+
+
+@pytest.mark.parametrize("text", [
+    "当时心想「真的假的？」，没想到居然成了，大家觉得呢？",
+    "「えっ、マジで？」って思ったけど、意外といけた。ちょっと待って！",
+    "The price went from $1,299 to $849 at https://store.example.com/deals today, honestly insane.",
+    "오늘은 정말 좋은 날씨네요 다들 즐거운 하루 보내세요",
+])
+def test_wrap_text_respects_line_break_rules(qapp, text):
+    from subtitle_window import _NO_END, _NO_START, wrap_text
+    fm = _fm(qapp)
+    for width in (120, 180, 260):
+        lines = wrap_text(text, fm, width)
+        assert "".join(lines).replace(" ", "") == text.replace(" ", "")
+        for i, line in enumerate(lines):
+            assert fm.horizontalAdvance(line) <= width or " " not in line
+            if i:
+                assert line[0] not in _NO_START
+            if i < len(lines) - 1:
+                assert line[-1] not in _NO_END
+        parts = {part for line in lines for part in line.split()}
+        for word in text.split():
+            if word.isascii() and fm.horizontalAdvance(word) <= width:
+                assert word in parts, (word, lines)
+
+
+def test_balance_lines_fixes_orphan(qapp):
+    from subtitle_window import balance_lines, wrap_text
+    fm = _fm(qapp)
+    text = "接下来我打算在新地图上和大家一起打排位赛冲分。"
+    width = fm.horizontalAdvance(text[:-2]) + 1
+    assert len(wrap_text(text, fm, width)[-1]) <= 2
+    balanced = balance_lines(text, fm, width)
+    assert len(balanced) == 2 and len(balanced[-1]) > 2
+
+
+def _layout_window(qapp, **layout):
+    win = SubtitleWindow({"auto_hide_timeout": 0, "sentences": 1, "window_width": 400, **layout})
+    win._min_display_ms = 0
+    win._refresh_timer.setInterval(0)
+    return win
+
+
+LONG = "This is a very long subtitle sentence that keeps going and going so it needs several lines to fit in"
+
+
+def test_wrap_mode_keeps_the_last_lines(qapp):
+    win = _layout_window(qapp, layout_mode="wrap", max_lines=2, overflow_keep="tail", fixed_height=True, grow="up")
+    tw = win._text_widgets[0]
+    win.upsert_original(1, LONG)
+    _pump(qapp)
+    assert len(tw._wrapped_lines) == 2 and LONG.endswith(tw._wrapped_lines[-1])
+
+
+def test_ellipsis_mode_marks_cut(qapp):
+    win = _layout_window(qapp, layout_mode="ellipsis", max_lines=1, overflow_keep="tail", fixed_height=True)
+    tw = win._text_widgets[0]
+    win.upsert_original(1, LONG)
+    _pump(qapp)
+    assert len(tw._wrapped_lines) == 1 and tw._wrapped_lines[0].startswith("...")
+    win.apply_settings({**win._settings, "overflow_keep": "head"})
+    _pump(qapp)
+    assert win._text_widgets[0]._wrapped_lines[0].endswith("...")
+
+
+def test_shrink_mode_scales_font_down_to_floor(qapp):
+    win = _layout_window(qapp, layout_mode="shrink", max_lines=2, fixed_height=True)
+    tw = win._text_widgets[0]
+    win.upsert_original(1, LONG[:70])
+    _pump(qapp)
+    assert tw._draw_font.pointSizeF() < tw._font.pointSizeF()
+    assert tw._draw_font.pointSizeF() >= tw._font.pointSizeF() * 0.7 - 0.01
+    assert len(tw._wrapped_lines) <= 2
+
+
+def test_fixed_height_window_does_not_resize(qapp):
+    win = _layout_window(qapp, layout_mode="wrap", max_lines=2, fixed_height=True, grow="up")
+    h = win.height()
+    for i, text in enumerate(["hi", LONG, "ok", LONG[:40]]):
+        win.upsert_original(i + 1, text)
+        _pump(qapp)
+        assert win.height() == h
+
+
+def test_auto_height_grows_up_and_shrinks_late(qapp):
+    win = _layout_window(qapp, layout_mode="wrap", max_lines=3, fixed_height=False, grow="up")
+    win.move(100, 500)
+    bottom = win.y() + win.height()
+    win.upsert_original(1, LONG)
+    _pump(qapp)
+    win._height_anim.setCurrentTime(1000)
+    _pump(qapp)
+    assert win.y() + win.height() == bottom
+    tall = win.height()
+    win.upsert_original(2, "short")
+    _pump(qapp)
+    assert win.height() == tall and win._shrink_timer.isActive()
+    win._shrink_timer.timeout.emit()
+    win._height_anim.setCurrentTime(1000)
+    _pump(qapp)
+    assert win.height() < tall and win.y() + win.height() == bottom
+
+
+def test_rollup_keeps_history_lines(qapp):
+    win = _layout_window(qapp, layout_mode="rollup", max_lines=3, fixed_height=True)
+    tw = win._text_widgets[0]
+    for i, text in enumerate(["first line", "second line", "third line", "fourth line"]):
+        win.upsert_original(i + 1, text)
+        _pump(qapp)
+    assert tw._wrapped_lines == ["second line", "third line", "fourth line"]
+
+
+def test_old_settings_keep_legacy_layout(qapp):
+    from subtitle_window import layout_options, _merge_settings, DEFAULT_SUBTITLE_WIN_SETTINGS
+    legacy = layout_options(_merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, {"window_width": 900}))
+    assert legacy == {"mode": "wrap", "max_lines": 0, "keep": "tail", "fixed": False, "grow": "center"}
+    fresh = layout_options(_merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, None))
+    assert fresh["fixed"] and fresh["max_lines"] == 2 and fresh["grow"] == "up"
+
+
+def test_rollup_translation_history_survives_new_sentence(qapp):
+    win = _layout_window(qapp, layout_mode="rollup", max_lines=3, fixed_height=True, lines=[
+        {"type": "translation", "lang": "zh"}])
+    tw = win._text_widgets[0]
+    win.upsert_original(1, "a")
+    win.update_translation(1, "zh", "first")
+    _pump(qapp)
+    win.upsert_original(2, "b")
+    _pump(qapp)
+    win.update_translation(2, "zh", "second")
+    _pump(qapp)
+    assert tw._wrapped_lines == ["first", "second"]
+    win.clear()
+    assert tw._history == []
+
+
+def test_settings_widget_applies_layout_preset(qapp):
+    from subtitle_settings import SubtitleSettingsWidget
+    w = SubtitleSettingsWidget({"window_width": 800})
+    assert w._collect()["max_lines"] == 0
+    w._layout_mode.setCurrentIndex(w._layout_mode.findData("rollup"))
+    data = w._collect()
+    assert data["layout_mode"] == "rollup" and data["max_lines"] == 3 and data["fixed_height"] is True
+    assert not w._overflow_row.isEnabled()
+    assert w._preview._win._settings["layout_mode"] == "rollup"
+    w._preview.hide()

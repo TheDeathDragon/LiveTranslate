@@ -75,34 +75,7 @@ def _rgba(tk, key, alpha):
     return c
 
 
-def _menu(parent, radio=None):
-    from qfluentwidgets import CheckableMenu, MenuIndicatorType, RoundMenu
-    if radio is None:
-        return RoundMenu(parent=parent)
-    kind = MenuIndicatorType.RADIO if radio else MenuIndicatorType.CHECK
-    return CheckableMenu(parent=parent, indicatorType=kind)
-
-
-def _action(menu, text, slot=None, icon=None, checked=None):
-    from qfluentwidgets import Action, FluentIcon
-    a = Action(getattr(FluentIcon, icon), text, menu) if icon else Action(text, menu)
-    if checked is not None:
-        a.setCheckable(True)
-        a.setChecked(checked)
-    if slot is not None:
-        a.triggered.connect(slot)
-    menu.addAction(a)
-    return a
-
-
-def _submenu(parent_menu, title, icon=None, radio=None):
-    from qfluentwidgets import FluentIcon
-    sub = _menu(parent_menu, radio)
-    sub.setTitle(title)
-    if icon:
-        sub.setIcon(getattr(FluentIcon, icon).icon())
-    parent_menu.addMenu(sub)
-    return sub
+_menu, _action, _submenu = ui_kit.menu, ui_kit.menu_action, ui_kit.submenu
 
 
 def _icon(name: str, color: str):

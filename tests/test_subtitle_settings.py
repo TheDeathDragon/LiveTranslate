@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication, QDialog
 from qfluentwidgets import PushButton, SpinBox
 
 from subtitle_settings import LineEditDialog, SubtitleSettingsWidget
-from subtitle_window import DEFAULT_SUBTITLE_WIN_SETTINGS
+from subtitle_window import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
 
 
 def _app():
@@ -82,7 +82,7 @@ def test_settings_round_trip():
     assert widget.layout().contentsMargins().top() == 0
     widget.update_settings(src)
     got = widget.get_settings()
-    assert got == {**DEFAULT_SUBTITLE_WIN_SETTINGS, **src}
+    assert got == _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, src)
 
 
 def test_editing_line_emits_settings_changed(monkeypatch):

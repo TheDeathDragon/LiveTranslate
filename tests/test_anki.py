@@ -61,3 +61,14 @@ def test_unreachable():
 
     with pytest.raises(anki.AnkiError, match="unreachable"):
         anki.AnkiClient(transport=httpx.MockTransport(boom)).version()
+
+
+def test_non_json_reply_is_an_anki_error():
+    tr = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>not anki</html>"))
+    with pytest.raises(anki.AnkiError, match="not an AnkiConnect"):
+        anki.AnkiClient(transport=tr).version()
+
+
+def test_render_does_not_expand_inserted_values():
+    out = anki.render("{word}|{translation}|{other}", {"word": "{translation}", "translation": "t"})
+    assert out == "{translation}|t|{other}"

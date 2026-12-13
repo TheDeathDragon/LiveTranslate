@@ -359,7 +359,7 @@ def test_missing_faster_whisper_offers_download(monkeypatch):
     try:
         index = panel._asr_engine.findData("whisper")
         assert index >= 0
-        assert panel._asr_engine.itemText(index) == panel._whisper_engine_label()
+        assert panel._asr_engine.itemText(index) == "Whisper"
         assert panel._engine() == "sherpa"
         offered = []
         monkeypatch.setattr(panel, "_install_whisper_runtime", lambda: offered.append(True) or False)
@@ -407,3 +407,13 @@ def test_clean_text_drops_word_piece_spaces_in_japanese_only():
     assert clean_sensevoice_text("<|ja|><|NEUTRAL|>漫画 を 買い ました 。 OK です") == ("漫画を買いました。 OK です", "ja")
     assert clean_sensevoice_text("<|ko|>안녕하세요 반갑습니다") == ("안녕하세요 반갑습니다", "ko")
     assert clean_sensevoice_text("<|en|>Go makes a cute spit.") == ("Go makes a cute spit.", "en")
+
+
+def test_modelscope_http_fallback_verifies_pinned_hashes(monkeypatch, tmp_path):
+    import local_mt
+
+    calls = {}
+    monkeypatch.setattr(local_mt, "download", lambda sources, dest, **kw: calls.__setitem__(dest.name, kw.get("sha256")))
+    profile = mm.sherpa_profile("sensevoice-int8")
+    mm._sherpa_modelscope_http("repo/id", profile, tmp_path, "none")
+    assert calls == {profile["model_filename"]: profile["sha256"], profile["tokens_filename"]: profile["tokens_sha256"]}

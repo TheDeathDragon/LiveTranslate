@@ -67,15 +67,15 @@ from translator import (
 )
 from transcript_writer import TranscriptWriter
 
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog
-from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QDialog
+from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal, Slot
 
 from app_icon import create_app_icon
 
 from local_agreement import HypothesisBuffer, detokenize, prefix_token_count, tokenize
 from subtitle_overlay import SubtitleOverlay
-from subtitle_window import TENTATIVE_SENTENCE_ID, SubtitleWindow
+from subtitle_window import DEFAULT_SUBTITLE_WIN_SETTINGS, TENTATIVE_SENTENCE_ID, SubtitleWindow, _merge_settings
+from tray_menu import TrayIcon
 import web_subtitles
 from log_window import LogWindow, RedactFilter
 from control_panel import (
@@ -89,7 +89,7 @@ from dialogs import (
     ModelDownloadDialog,
     _ModelLoadDialog,
 )
-from i18n import t, set_lang, LANGUAGES, COMMON_LANG_CODES
+from i18n import t, set_lang
 import ui_kit
 from paths import bundle_dir, logs_dir, transcripts_dir
 
@@ -194,6 +194,21 @@ def _is_noise_segment(seg_seconds: float, text: str) -> bool:
         log.debug(f"Noise filter: {seg_seconds:.1f}s segment produced only '{text}', skipping")
         return True
     return False
+
+
+class _MemoryWarningRelay(QObject):
+    """Delivers the memory warning on the GUI thread; it fires from the ASR thread."""
+
+    fired = Signal(float)
+
+    def __init__(self, callback):
+        super().__init__()
+        self._callback = callback
+        self.fired.connect(self._deliver)
+
+    @Slot(float)
+    def _deliver(self, rss_mb):
+        self._callback(rss_mb)
 
 
 class LiveTranslateApp:
@@ -339,7 +354,7 @@ class LiveTranslateApp:
                 log.warning(
                     f"OBS browser source did not start ({server.status}) on {host}:{port}"
                 )
-        server.set_style(settings)
+        server.set_style(_merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, settings))
         self._report_obs_status()
 
     def _report_obs_status(self):
@@ -369,7 +384,8 @@ class LiveTranslateApp:
             self._overlay.set_models(models, active_idx)
 
     def _on_settings_changed(self, settings):
-        self._vad.update_settings(settings)
+        with self._vad_lock:
+            self._vad.update_settings(settings)
         if "subtitle_stability" in settings:
             self._stable_subtitles = settings["subtitle_stability"] == "stable"
         if "style" in settings and self._overlay:
@@ -393,8 +409,9 @@ class LiveTranslateApp:
             old_device = self._audio._device_name
             self._audio.set_device(settings["audio_device"])
             if old_device != settings.get("audio_device"):
-                self._vad.flush()
-                self._vad._reset()
+                with self._vad_lock:
+                    self._vad.flush()
+                    self._vad._reset()
                 if self._overlay:
                     self._overlay.update_monitor(0.0, 0.0)
         if "mic_device" in settings:
@@ -702,8 +719,9 @@ class LiveTranslateApp:
 
         log.info(f"Switching ASR worker: {self._asr_type} -> {engine_type}")
         self._reset_interim_state()
-        self._vad.flush()
-        self._vad._reset()
+        with self._vad_lock:
+            self._vad.flush()
+            self._vad._reset()
 
         cached = is_asr_cached(engine_type, cache_model_key, hub)
         display_name = ASR_DISPLAY_NAMES.get(engine_type, engine_type)
@@ -1014,6 +1032,9 @@ class LiveTranslateApp:
         except (ASRWorkerExited, ASRWorkerTimeout) as exc:
             asr_ms = (time.perf_counter() - asr_start) * 1000
             self._log_mem_after_asr(f"{kind}:error", audio_seconds, asr_ms)
+            if self._asr is not client:
+                log.info(f"ASR {kind} dropped: worker was replaced mid-request ({exc})")
+                return None, 0.0
             self._recover_asr_worker(client, str(exc))
             raise
         except ASRWorkerError as exc:
@@ -1032,11 +1053,15 @@ class LiveTranslateApp:
             self._log_mem_after_asr(f"{kind}:error", audio_seconds, asr_ms)
             raise
         with self._asr_lock:
-            if self._asr is client:
+            current = self._asr is client
+            if current:
                 self._asr_error_count = 0
                 self._asr_restart_count = 0
         asr_ms = (time.perf_counter() - asr_start) * 1000
         self._log_mem_after_asr(kind, audio_seconds, asr_ms)
+        if not current:
+            log.info(f"ASR {kind} result dropped: worker was replaced mid-request")
+            return None, 0.0
         return result, asr_ms
 
     def _start_worker_from_state(self, state: dict, expected_gen: int) -> bool:
@@ -1402,7 +1427,11 @@ class LiveTranslateApp:
         if self._capture_thread:
             self._capture_thread.join(timeout=3)
             self._capture_thread = None
-        self._asr_queue.put(None)
+        try:
+            # _running is already False, so the ASR loop exits within its 1 s poll anyway.
+            self._asr_queue.put_nowait(None)
+        except queue.Full:
+            pass
         if self._asr_thread:
             self._asr_thread.join(timeout=10)
             if self._asr_thread.is_alive():
@@ -2295,13 +2324,9 @@ def main():
 
     overlay.cleared.connect(live_trans.clear_subtitles)
 
-    tray = QSystemTrayIcon()
-    tray.setToolTip(t("tray_tooltip"))
-    tray.setIcon(_app_icon)
+    tray = TrayIcon(_app_icon)
+    tray.bind_overlay(overlay)
 
-    menu = QMenu()
-
-    pause_action = QAction(t("tray_pause"))
     _is_running = [True]
 
     def on_start():
@@ -2309,7 +2334,7 @@ def main():
             live_trans.start()
             overlay.set_running(True)
             _is_running[0] = True
-            pause_action.setText(t("tray_pause"))
+            tray.set_paused(False)
         except Exception as e:
             log.error(f"Start error: {e}", exc_info=True)
 
@@ -2317,13 +2342,13 @@ def main():
         live_trans.pause()
         overlay.set_running(False)
         _is_running[0] = False
-        pause_action.setText(t("tray_resume"))
+        tray.set_paused(True)
 
     def on_resume():
         live_trans.resume()
         overlay.set_running(True)
         _is_running[0] = True
-        pause_action.setText(t("tray_pause"))
+        tray.set_paused(False)
 
     def on_toggle_pause():
         if _is_running[0]:
@@ -2331,32 +2356,30 @@ def main():
         else:
             on_resume()
 
-    pause_action.triggered.connect(on_toggle_pause)
-    menu.addAction(pause_action)
-    menu.addSeparator()
-
-    overlay_toggle_action = QAction(t("tray_hide_overlay"))
+    tray.pause_toggled.connect(lambda _paused: on_toggle_pause())
 
     _hide_notified = [False]
 
-    def on_toggle_overlay():
-        if overlay.isVisible():
+    def _set_overlay_visible(visible):
+        if not visible:
             overlay.hide()
-            overlay_toggle_action.setText(t("tray_show_overlay"))
             if not _hide_notified[0]:
                 _hide_notified[0] = True
                 tray.showMessage(
                     "LiveTranslate",
-                    t("hide_tray_hint"),
+                    t("tray_hide_hint"),
                     QSystemTrayIcon.MessageIcon.Information,
                     3000,
                 )
         else:
             overlay.show()
             overlay.raise_()
-            overlay_toggle_action.setText(t("tray_hide_overlay"))
+        tray.set_overlay_visible(visible)
 
-    overlay_toggle_action.triggered.connect(on_toggle_overlay)
+    def on_toggle_overlay():
+        _set_overlay_visible(not overlay.isVisible())
+
+    tray.overlay_toggled.connect(_set_overlay_visible)
 
     def on_second_launch():
         if not overlay.isVisible():
@@ -2365,7 +2388,6 @@ def main():
         overlay.activateWindow()
 
     instance.activated.connect(on_second_launch)
-    menu.addAction(overlay_toggle_action)
 
     def _save_overlay_pos():
         pos = overlay.pos()
@@ -2377,7 +2399,7 @@ def main():
 
     overlay.position_changed.connect(_save_overlay_pos)
 
-    subwin_toggle_action = QAction(t("subwin_show"), checkable=True)
+    _subwin_on = [False]
 
     def _save_subwin_state():
         sm = dict(panel.get_settings().get("subtitle_mode") or {})
@@ -2390,6 +2412,8 @@ def main():
     _subwin_notified = [False]
 
     def on_toggle_subwin(checked):
+        _subwin_on[0] = checked
+        tray.set_subtitle_visible(checked)
         if checked:
             subwin.show()
             subwin.raise_()
@@ -2406,26 +2430,22 @@ def main():
         overlay.set_subtitle_checked(checked)
         _save_subwin_state()
 
-    subwin_toggle_action.toggled.connect(on_toggle_subwin)
+    tray.subtitle_toggled.connect(on_toggle_subwin)
     subwin.position_changed.connect(_save_subwin_state)
 
     def _on_subwin_closed():
-        subwin_toggle_action.blockSignals(True)
-        subwin_toggle_action.setChecked(False)
-        subwin_toggle_action.blockSignals(False)
+        _subwin_on[0] = False
+        tray.set_subtitle_visible(False)
         overlay.set_subtitle_checked(False)
         _save_subwin_state()
 
     subwin.window_closed.connect(_on_subwin_closed)
 
     if subwin_was_enabled:
-        subwin_toggle_action.setChecked(True)
+        on_toggle_subwin(True)
 
-    menu.addAction(subwin_toggle_action)
-
-    subwin_ct_action = QAction(t("subwin_click_through_tray"), checkable=True)
     _subwin_init = panel.get_settings().get("subtitle_mode") or {}
-    subwin_ct_action.setChecked(bool(_subwin_init.get("click_through", False)))
+    tray.set_subtitle_click_through(bool(_subwin_init.get("click_through", False)))
 
     def on_toggle_subwin_ct(checked):
         subwin.set_click_through(checked)
@@ -2434,19 +2454,16 @@ def main():
         panel.update_subtitle_settings(sm)
         panel.update_settings({"subtitle_mode": sm})
 
-    subwin_ct_action.toggled.connect(on_toggle_subwin_ct)
-    menu.addAction(subwin_ct_action)
+    tray.subtitle_click_through_toggled.connect(on_toggle_subwin_ct)
 
     def _on_overlay_subtitle_toggle():
-        subwin_toggle_action.setChecked(not subwin_toggle_action.isChecked())
+        on_toggle_subwin(not _subwin_on[0])
 
     overlay.subtitle_toggled.connect(_on_overlay_subtitle_toggle)
 
     def _on_panel_subtitle_changed(s):
         subwin.apply_settings(s)
-        subwin_ct_action.blockSignals(True)
-        subwin_ct_action.setChecked(bool(s.get("click_through", False)))
-        subwin_ct_action.blockSignals(False)
+        tray.set_subtitle_click_through(bool(s.get("click_through", False)))
         live_trans.apply_obs_settings(s)
 
     panel.subtitle_settings_changed.connect(_on_panel_subtitle_changed)
@@ -2462,178 +2479,54 @@ def main():
 
     panel.reset_positions.connect(_on_reset_positions)
 
-    menu.addSeparator()
-
-    log_action = QAction(t("tray_show_log"))
-    panel_action = QAction(t("tray_show_panel"))
-
-    def on_toggle_log():
-        if log_window.isVisible():
-            log_window.hide()
-        else:
-            log_window.show()
-            log_window.raise_()
+    def _bring_up(window):
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def on_toggle_panel():
         if panel.isVisible():
             panel.hide()
         else:
-            panel.show()
-            panel.raise_()
-            panel.activateWindow()
+            _bring_up(panel)
 
-    log_action.triggered.connect(on_toggle_log)
-    panel_action.triggered.connect(on_toggle_panel)
-    menu.addAction(panel_action)
-    menu.addAction(log_action)
-    menu.addSeparator()
+    tray.settings_requested.connect(lambda: _bring_up(panel))
+    tray.log_requested.connect(lambda: _bring_up(log_window))
 
-    overlay_menu = QMenu(t("tray_menu_overlay"))
-
-    ct_action = QAction(t("click_through"), checkable=True)
-    topmost_action = QAction(t("top_most"), checkable=True)
-    topmost_action.setChecked(True)
-    autoscroll_action = QAction(t("auto_scroll"), checkable=True)
-    autoscroll_action.setChecked(True)
-    taskbar_action = QAction(t("taskbar"), checkable=True)
-
-    _opt_actions = {
-        "click_through": ct_action,
-        "topmost": topmost_action,
-        "auto_scroll": autoscroll_action,
-        "taskbar": taskbar_action,
-    }
-    for _name, _act in _opt_actions.items():
-        _act.toggled.connect(lambda v, n=_name: overlay.set_option(n, v))
-    overlay.option_toggled.connect(
-        lambda n, v: _opt_actions[n].setChecked(v) if n in _opt_actions else None
-    )
-
-    overlay_menu.addAction(ct_action)
-    overlay_menu.addAction(topmost_action)
-    overlay_menu.addAction(autoscroll_action)
-    overlay_menu.addAction(taskbar_action)
-    menu.addMenu(overlay_menu)
-
-    model_menu = QMenu(t("tray_menu_model"))
-    model_action_group = QActionGroup(model_menu)
-    model_action_group.setExclusive(True)
-
-    def _rebuild_model_menu():
-        for a in model_action_group.actions():
-            model_action_group.removeAction(a)
-        model_menu.clear()
+    def _refresh_tray():
         settings = panel.get_settings()
-        models = settings.get("models", [])
-        active = settings.get("active_model", 0)
-        for i, m in enumerate(models):
-            name = m.get("name", m.get("model", "?"))
-            action = QAction(name, checkable=True)
-            if i == active:
-                action.setChecked(True)
-            model_action_group.addAction(action)
-            action.triggered.connect(lambda checked, idx=i: _on_tray_model_switch(idx))
-            model_menu.addAction(action)
+        tray.set_models(settings.get("models", []), settings.get("active_model", 0))
+        tray.set_overlay_visible(overlay.isVisible())
 
-    def _on_tray_model_switch(index):
-        panel.set_active_model(index)
+    tray.refresh_requested.connect(_refresh_tray)
+    tray.model_selected.connect(panel.set_active_model)
 
     def on_overlay_model_switch(index):
         panel.set_active_model(index)
-        _rebuild_model_menu()
 
-    model_menu.aboutToShow.connect(_rebuild_model_menu)
-    menu.addMenu(model_menu)
-
-    lang_menu = QMenu(t("tray_menu_target_lang"))
-    lang_action_group = QActionGroup(lang_menu)
-    lang_action_group.setExclusive(True)
-    _lang_actions = {}
-    lang_more_menu = QMenu(t("tray_more_langs"))
-
-    for code, native in LANGUAGES:
-        if code == "auto":
-            continue
-        action = QAction(f"{code} - {native}", checkable=True)
-        lang_action_group.addAction(action)
-        action.triggered.connect(lambda checked, lc=code: _on_tray_lang_switch(lc))
-        if code in COMMON_LANG_CODES:
-            lang_menu.addAction(action)
-        else:
-            lang_more_menu.addAction(action)
-        _lang_actions[code] = action
-
-    lang_menu.addMenu(lang_more_menu)
-
-    current_target = panel.get_settings().get("target_language", "zh")
-    if current_target in _lang_actions:
-        _lang_actions[current_target].setChecked(True)
+    tray.set_target_language(panel.get_settings().get("target_language", "zh"))
 
     def _on_tray_lang_switch(lang_code):
         overlay.set_target_language(lang_code)
         live_trans._on_target_language_changed(lang_code)
 
-    def _on_overlay_lang_changed(lang_code):
-        if lang_code in _lang_actions:
-            _lang_actions[lang_code].setChecked(True)
-
-    overlay.target_language_changed.connect(_on_overlay_lang_changed)
+    tray.target_language_selected.connect(_on_tray_lang_switch)
 
     def _on_panel_target_lang(lang_code):
         overlay.set_target_language(lang_code)
         live_trans._on_target_language_changed(lang_code)
-        _on_overlay_lang_changed(lang_code)
+        tray.set_target_language(lang_code)
 
     panel.target_language_changed.connect(_on_panel_target_lang)
 
-    menu.addMenu(lang_menu)
-
-    asr_lang_menu = QMenu(t("tray_menu_asr_lang"))
-    asr_lang_action_group = QActionGroup(asr_lang_menu)
-    asr_lang_action_group.setExclusive(True)
-    _asr_lang_actions = {}
-    asr_more_menu = QMenu(t("tray_more_langs"))
-
-    for code, native in LANGUAGES:
-        label = t("asr_lang_auto") if code == "auto" else native
-        action = QAction(f"{code} - {label}", checkable=True)
-        asr_lang_action_group.addAction(action)
-        action.triggered.connect(lambda checked, c=code: _on_tray_asr_lang(c))
-        if code in COMMON_LANG_CODES:
-            asr_lang_menu.addAction(action)
-        else:
-            asr_more_menu.addAction(action)
-        _asr_lang_actions[code] = action
-
-    asr_lang_menu.addMenu(asr_more_menu)
-
-    current_asr_lang = panel.get_settings().get("asr_language", "auto")
-    if current_asr_lang in _asr_lang_actions:
-        _asr_lang_actions[current_asr_lang].setChecked(True)
+    tray.set_source_language(panel.get_settings().get("asr_language", "auto"))
 
     def _on_tray_asr_lang(code):
         live_trans._set_asr_language(code)
         panel.set_asr_language(code)
-        if code in _asr_lang_actions:
-            _asr_lang_actions[code].setChecked(True)
+        tray.set_source_language(code)
 
-    menu.addMenu(asr_lang_menu)
-    menu.addSeparator()
-
-    export_menu = QMenu(t("export_menu"))
-    export_orig_action = QAction(t("export_original"))
-    export_trans_action = QAction(t("export_translation"))
-    export_all_action = QAction(t("export_all"))
-    export_orig_action.triggered.connect(lambda: overlay.export_messages("original", parent=panel))
-    export_trans_action.triggered.connect(lambda: overlay.export_messages("translation", parent=panel))
-    export_all_action.triggered.connect(lambda: overlay.export_messages("both", parent=panel))
-    export_menu.addAction(export_orig_action)
-    export_menu.addAction(export_trans_action)
-    export_menu.addAction(export_all_action)
-    menu.addMenu(export_menu)
-    menu.addSeparator()
-
-    quit_action = QAction(t("quit"))
+    tray.export_requested.connect(lambda mode: overlay.export_messages(mode, parent=panel))
 
     _quitting = [False]
 
@@ -2659,9 +2552,8 @@ def main():
                 log.exception("Post-quit action failed")
         app.quit()
 
-    quit_action.triggered.connect(lambda: on_quit())
+    tray.quit_requested.connect(lambda: on_quit())
     panel.quit_requested.connect(on_quit)
-    menu.addAction(quit_action)
 
     overlay.settings_requested.connect(on_toggle_panel)
     overlay.target_language_changed.connect(live_trans._on_target_language_changed)
@@ -2672,10 +2564,10 @@ def main():
 
     def _on_panel_asr_lang_changed(code):
         overlay.set_source_language(code)
-        if code in _asr_lang_actions:
-            _asr_lang_actions[code].setChecked(True)
+        tray.set_source_language(code)
 
     overlay.source_language_changed.connect(_on_overlay_source_lang)
+    tray.source_language_selected.connect(_on_overlay_source_lang)
     panel.asr_language_changed.connect(_on_panel_asr_lang_changed)
     overlay.model_switch_requested.connect(on_overlay_model_switch)
     overlay.start_requested.connect(on_resume)
@@ -2700,7 +2592,6 @@ def main():
 
     overlay.anki_requested.connect(_on_anki_requested)
 
-    tray.setContextMenu(menu)
     tray.show()
 
     def _on_memory_warning(rss_mb: float):
@@ -2711,7 +2602,8 @@ def main():
             10000,
         )
 
-    live_trans.set_memory_warning_callback(_on_memory_warning)
+    mem_warning_relay = _MemoryWarningRelay(_on_memory_warning)
+    live_trans.set_memory_warning_callback(mem_warning_relay.fired.emit)
 
     QTimer.singleShot(500, on_start)
 

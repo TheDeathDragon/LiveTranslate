@@ -289,7 +289,7 @@ class TranscriptWriter:
     def _finish(self, msg_id, translation):
         with self._lock:
             e = self._entries.get(msg_id)
-            if e is None:
+            if e is None or e["done"]:
                 return
             e["translation"] = translation or ""
             e["done"] = True

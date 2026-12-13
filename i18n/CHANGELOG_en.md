@@ -1,23 +1,28 @@
 # Changelog
 
-## 2026-12-08
-- New interface: the settings window, overlay, subtitle settings and every dialog share one Fluent design with light and dark themes, accent colors and 11 overlay color schemes; the overlay shows the translation above the original, fades new messages in and scrolls smoothly
-- Windows installer: run Setup.exe to install, no Python needed; Settings > System checks for updates and applies delta upgrades, and models, settings and transcripts survive updates
-- Simpler first run: after the speech models download you pick an online API or a local model, and proxy options stay folded away
-- sherpa-onnx SenseVoice is the default speech engine: no PyTorch, smaller, faster to start, CPU only; FunASR SenseVoice users are migrated automatically
-- Steadier live subtitles: incremental recognition uses LocalAgreement, so only text two passes agree on is shown and translated; finished sentences are no longer split at commas
-- Current API shapes: DeepSeek retired deepseek-chat and deepseek-reasoner, so saved entries move to deepseek-flash with thinking off; OpenAI GPT-5 models get reasoning turned off and use max_completion_tokens
-- Whisper on demand: Whisper works in the installer without PyTorch; the first time you pick it, LiveTranslate checks your GPU, downloads the CUDA build on NVIDIA GPUs (CPU build otherwise) and suggests a model that fits your VRAM; Whisper large-v3-turbo is available and suggested for GPUs with 6 GB or more
-- Local translation models: one click downloads llama.cpp and a translation model for free offline translation without an API key; choose Tencent Hy-MT3 1.8B (default) or 7B, HY-MT1.5, GalTransl, or Sakura 14B v2.0 (Japanese to Chinese only, non-commercial license)
+## 2026-12-13
+- Redesigned interface: the settings window, overlay, subtitle settings and all dialogs now share one Fluent design, with light and dark themes and accent colors; the interface uses system fonts and no longer downloads fonts
+- Overlay: the translation shows above the original, new messages fade in and scrolling is animated; details shown on hover, such as the time, get their own row, so long messages no longer re-wrap; older messages fade but stay readable
+- Overlay color schemes: 12 in total, adding High contrast, Sepia, Flexoki, Rose Pine and Ayu; Monokai, One Dark, Everforest and Kanagawa are removed, and saved choices switch to the closest remaining scheme
+- Subtitle window long text: choose wrap, single line with ellipsis, shrink to fit or roll-up, with max lines, keep start or end, fixed height and grow direction; line breaks follow CJK rules and the settings page shows a live preview
+- Tray menu: Fluent styling that follows the theme, grouped into display, languages, windows and settings; overlay, subtitle window and pause show as checked items, and left-clicking the tray icon shows or hides the overlay
+- Windows installer: run Setup.exe to install, no Python needed; Settings > System checks for updates and applies delta updates, and models, settings and transcripts are kept across updates
+- First run: after the speech models download, choose an online API or a local model; proxy options are collapsed by default
+- sherpa-onnx SenseVoice by default: no PyTorch, a smaller download and faster startup, CPU only; FunASR SenseVoice users are migrated automatically
+- Live subtitles: incremental recognition uses LocalAgreement, so only text that two consecutive passes agree on is shown and translated and lines are rewritten less; finished sentences are no longer split at commas
+- API changes: DeepSeek retired deepseek-chat and deepseek-reasoner, so saved entries move to deepseek-flash with thinking off; OpenAI GPT-5 models get reasoning turned off and use max_completion_tokens
+- Whisper on demand: the installed app can use Whisper without PyTorch. The first time you select it, LiveTranslate checks your GPU, downloads the CUDA build on NVIDIA GPUs (CPU build otherwise) and suggests a model that fits your VRAM; Whisper large-v3-turbo is added and suggested for GPUs with 6 GB or more
+- Local translation models: download llama.cpp and a translation model from the app to translate offline for free, no API key needed; choose Tencent Hunyuan Hy-MT3 1.8B (default) or 7B, HY-MT1.5, GalTransl, or Sakura 14B v2.0 (Japanese to Chinese only, non-commercial license)
 - OBS browser source: add a browser source in OBS to show live subtitles styled like the subtitle window
-- Stable subtitle mode (#54): show only complete final translations without live partial updates
+- Stable subtitle mode (#54): shows only complete final translations, without live partial updates
+- Transcript history: transcripts are saved to a local database and, by default, to one TXT file per day, optionally also as SRT or CSV; Manage in Settings > System opens a history window to search, export and delete them; retention and save location are configurable
 - Anki cards: add words or sentences from the overlay to Anki
-- High refresh rate: all UI animations (overlay, subtitle window, settings combo boxes, menus, page transitions and smooth scrolling) run at the monitor refresh rate (such as 144/165/240 Hz) instead of a fixed 60 fps
-- Single instance: launching again brings the running app forward instead of starting a second copy that fights over audio and ports
-- Fixes: the subtitle window stayed empty when the spoken language equals the target language (#56 #57); blank windows flashed at startup and while loading models; after a failed model download any settings change reopened the download (#50); local model downloads ignored the proxy setting; audio could stutter while following the system default device; a cancelled model download kept running and left a process behind after quit; a failed update closed the app; settings changed just before quitting were lost
-- Security: other web pages can no longer read subtitles from the OBS source; logs hide API keys; the remote ASR server listens on localhost by default and accepts an access token
-- High DPI: the subtitle window redraws at the new scale when moved between monitors with different scaling
-- Uninstall and cleanup: the installed app can be uninstalled from Settings > System, or you can delete only the models to free space; the interface uses system fonts and no longer downloads fonts
+- High refresh rate: UI animations run at the monitor refresh rate (such as 144/165/240 Hz) instead of a fixed 60 fps, including the overlay, subtitle window, settings combo boxes, menus, page transitions and smooth scrolling
+- Single instance: launching again brings the running app forward instead of starting a second copy that competes for audio and ports
+- Fixes: the subtitle window stayed empty when the detected language matched the target language (#56 #57); blank windows flashed at startup and while loading models; after a failed model download, any settings change reopened the download (#50); local model downloads ignored the proxy setting; audio could stutter when following the system default device; a cancelled model download kept running and left a process behind after quit; a failed update closed the app; settings changed just before quitting were lost
+- Security: other web pages can no longer read subtitles from the OBS source; logs hide API keys; the remote recognition server listens on localhost only by default and supports an access token
+- High DPI: the subtitle window redraws at the new scale when moved between monitors with different scaling, so it stays sharp
+- Uninstall and cleanup: uninstall the installed app from Settings > System, or delete only the models to free space
 
 ## 2026-08-17
 - Incremental ASR sentence segmentation switched from PySBD to yasbd-lib (#37): API-compatible with no behavior change, adds native rules for Korean and 16 more languages (Korean previously fell back to English rules), and is much faster on long text

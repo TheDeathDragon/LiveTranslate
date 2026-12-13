@@ -276,8 +276,7 @@ class _WhisperRuntimeDialog(MessageBoxBase):
             variants.insert(0, ("cuda", t("whisper_rt_cuda"), ["whisper", "cuda"]))
         for key, label, packs in variants:
             size = sum(asr_runtime.pack_size(p) for p in packs if not asr_runtime.installed(p))
-            tag = f", {t('whisper_rt_recommended')}" if key == rec["variant"] else ""
-            self._combo.addItem(f"{label}  ({format_size(size)}{tag})", userData=key)
+            self._combo.addItem(f"{label}  ({format_size(size)})", userData=key)
         self._combo.setCurrentIndex(max(0, self._combo.findData(rec["variant"])))
         if rec["variant"] == "cuda":
             gpu = rec["gpu"]
@@ -606,12 +605,12 @@ class ControlPanel(FluentWindow):
         p.section(t("sec_engine"))
         engines = []
         if engine_available("sherpa"):
-            engines.append(("sherpa", f"Sherpa ({t('asr_lite')})"))
-        engines.append(("whisper", self._whisper_engine_label()))
+            engines.append(("sherpa", "Sherpa"))
+        engines.append(("whisper", "Whisper"))
         if torch_available():
             engines.extend(
                 [
-                    ("funasr", f"FunASR ({t('asr_fast')})"),
+                    ("funasr", "FunASR"),
                     ("anime-whisper", "Anime-Whisper"),
                 ]
             )
@@ -818,11 +817,6 @@ class ControlPanel(FluentWindow):
         self._auto_save()
 
     @staticmethod
-    def _whisper_engine_label() -> str:
-        note = t("asr_accurate") if engine_available("whisper") else t("asr_needs_download")
-        return f"Whisper ({note})"
-
-    @staticmethod
     def _asr_device_items() -> list[str]:
         devices = ["cpu"]
         if torch_available():
@@ -884,7 +878,6 @@ class ControlPanel(FluentWindow):
         if not dlg.exec() or not dlg.installed:
             return False
         rec, variant = dlg.recommendation, dlg.variant()
-        self._asr_engine.setItemText(self._asr_engine.findData("whisper"), self._whisper_engine_label())
         self._fill_asr_devices(rec["device"] if variant == "cuda" and rec["variant"] == "cuda" else variant)
         model = rec["model"] if variant == rec["variant"] else ("small" if variant == "cpu" else "medium")
         if not is_asr_cached("whisper", self._selected_whisper_model(), hub):
@@ -1378,8 +1371,8 @@ class ControlPanel(FluentWindow):
         def _work():
             import anki
             try:
-                c = anki.AnkiClient(url)
-                self._anki_result.emit({"version": c.version(), "decks": c.deck_names(), "models": c.model_names()})
+                with anki.AnkiClient(url) as c:
+                    self._anki_result.emit({"version": c.version(), "decks": c.deck_names(), "models": c.model_names()})
             except anki.AnkiError as e:
                 self._anki_result.emit({"error": str(e)})
 

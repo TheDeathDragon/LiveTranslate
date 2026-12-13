@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     Qt, QEvent, QPoint, QPointF, QRect, Signal, Slot, Property,
-    QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, QTimer,
+    QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, QTimer, QTextBoundaryFinder,
 )
 from PySide6.QtGui import (
     QColor,
@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout
 
+from subtitle_layout import LEGACY_LAYOUT as _LEGACY_LAYOUT, SHRINK_MIN as _SHRINK_MIN, layout_options
 from theme import _rgb
 
 # WS_EX_TRANSPARENT passes clicks through to the window behind (video player / browser).
@@ -54,6 +55,11 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
     "obs_port": 7355,
     "obs_lan": False,
     "obs_css": "",
+    "layout_mode": "wrap",
+    "max_lines": 2,
+    "overflow_keep": "tail",
+    "fixed_height": True,
+    "grow": "up",
     "lines": [
         {
             "type": "original",
@@ -94,6 +100,8 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
 
 def _merge_settings(base, override):
     result = {**base}
+    if override and "layout_mode" not in override:
+        result.update(_LEGACY_LAYOUT)
     for k, v in (override or {}).items():
         if k == "lines" and isinstance(v, list):
             result["lines"] = v
@@ -102,15 +110,115 @@ def _merge_settings(base, override):
     return result
 
 
+_NO_START = frozenset("、。，．,.：；？！!?)]}〕〉》」』】〙〗〟’”»ヽヾーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ々〻‐゠–〜～・%‰℃")
+_NO_END = frozenset("([{〔〈《「『【〘〖〝‘“«￥$£")
+
+
+def _is_hangul(ch):
+    return "\uac00" <= ch <= "\ud7a3" or "\u1100" <= ch <= "\u11ff" or "\u3130" <= ch <= "\u318f"
+
+
+def _break_points(text: str) -> list:
+    """Line-break opportunities (UAX #14 via Qt), with CJK kinsoku and Korean breaking only at spaces."""
+    u16 = {}
+    off = 0
+    for i, ch in enumerate(text):
+        u16[off] = i
+        off += 2 if ord(ch) > 0xFFFF else 1
+    u16[off] = len(text)
+    finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Line, text)
+    points = []
+    pos = finder.toNextBoundary()
+    while pos != -1:
+        i = u16.get(pos)
+        if i is not None and 0 < i < len(text):
+            a, b = text[i - 1], text[i]
+            if not (_is_hangul(a) and _is_hangul(b)) and b not in _NO_START and a not in _NO_END:
+                points.append(i)
+        pos = finder.toNextBoundary()
+    points.append(len(text))
+    return points
+
+
+def wrap_text(text: str, fm: QFontMetrics, width: float) -> list:
+    if not text:
+        return []
+    if width <= 0 or fm.horizontalAdvance(text) <= width:
+        return [text]
+    points = _break_points(text)
+    lines, start, n = [], 0, len(text)
+    while start < n:
+        rest = text[start:].rstrip()
+        if fm.horizontalAdvance(rest) <= width:
+            if rest:
+                lines.append(rest)
+            break
+        best = None
+        for p in points:
+            if p <= start:
+                continue
+            if fm.horizontalAdvance(text[start:p].rstrip()) <= width:
+                best = p
+            else:
+                break
+        if best is None:
+            lo, hi = start + 1, n
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if fm.horizontalAdvance(text[start:mid]) <= width:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            best = lo
+            while best - start > 1 and best < n and text[best] in _NO_START:
+                best -= 1
+        lines.append(text[start:best].rstrip())
+        start = best
+        while start < n and text[start] == " ":
+            start += 1
+    return lines
+
+
+def balance_lines(text: str, fm: QFontMetrics, width: float) -> list:
+    """Re-wrap narrower when the last line is a short orphan, keeping the same line count."""
+    lines = wrap_text(text, fm, width)
+    if len(lines) < 2:
+        return lines
+    last = lines[-1]
+    if fm.horizontalAdvance(last) > width * 0.2 and len(last.strip()) > 2:
+        return lines
+    lo, hi = width * 0.5, float(width)
+    for _ in range(10):
+        mid = (lo + hi) / 2
+        if len(wrap_text(text, fm, mid)) > len(lines):
+            lo = mid
+        else:
+            hi = mid
+    return wrap_text(text, fm, hi)
+
+
+def _ellipsize(lines: list, n: int, keep: str, fm: QFontMetrics, width: float) -> list:
+    if len(lines) <= n:
+        return lines
+    if keep == "tail":
+        kept = lines[-n:]
+        first = kept[0]
+        while first and fm.horizontalAdvance("..." + first) > width:
+            first = first[1:]
+        return ["..." + first.lstrip()] + kept[1:]
+    kept = lines[:n]
+    last = kept[-1]
+    while last and fm.horizontalAdvance(last + "...") > width:
+        last = last[:-1]
+    return kept[:-1] + [last.rstrip() + "..."]
+
+
 _SLIDE = {
     "slide_left": ("slide_offset_x", -1),
     "slide_right": ("slide_offset_x", 1),
     "slide_up": ("slide_offset_y", 1),
     "slide_down": ("slide_offset_y", -1),
 }
-_BREAK_CHARS = frozenset(' ,，。、!！?？;；:：.')
-
-
 class _SubtitleTextWidget(QWidget):
     """Outlined, word-wrapped subtitle text rendered from a cached pixmap, with entry/exit animations."""
 
@@ -141,6 +249,17 @@ class _SubtitleTextWidget(QWidget):
         self._anim_kind = None
         self._pending_text = None
         self.line_ids = ()
+        self._layout = layout_options(_LEGACY_LAYOUT)
+        self._draw_font = self._font
+        self._history = []
+        self._total_lines = 0
+        self._roll_val = 0.0
+        self._roll_anim = None
+        self._balanced = False
+        self._balance_timer = QTimer(self)
+        self._balance_timer.setSingleShot(True)
+        self._balance_timer.setInterval(800)
+        self._balance_timer.timeout.connect(self._balance_now)
 
     def _get_content_opacity(self):
         return self._content_opacity_val
@@ -169,6 +288,25 @@ class _SubtitleTextWidget(QWidget):
 
     slide_offset_y = Property(float, _get_slide_offset_y, _set_slide_offset_y)
 
+    def _get_roll(self):
+        return self._roll_val
+
+    def _set_roll(self, val):
+        self._roll_val = val
+        self.update()
+
+    roll = Property(float, _get_roll, _set_roll)
+
+    def set_layout(self, opts: dict):
+        if opts == self._layout:
+            return
+        if opts["mode"] != "rollup":
+            self._history.clear()
+        self._layout = dict(opts)
+        self._text_cache = None
+        self._update_height()
+        self.update()
+
     def set_config(self, cfg: dict):
         self._font = QFont(cfg.get("font_family", "Microsoft YaHei UI"), cfg.get("font_size", 24))
         c = QColor(cfg.get("color", "#FFFFFF"))
@@ -188,6 +326,12 @@ class _SubtitleTextWidget(QWidget):
         self.update()
 
     def set_text(self, text: str, animate: bool = True):
+        if self._layout["mode"] == "rollup":
+            if text != self._text:
+                if self._text and not text.startswith(self._text):
+                    self._history = (self._history + [self._text])[-8:]
+                self._replace_text(text)
+            return
         if self._anim_kind == "out" and self._pending_text is not None:
             self._pending_text = text
             return
@@ -211,7 +355,12 @@ class _SubtitleTextWidget(QWidget):
         """Swap the text in place, keeping any running entry animation."""
         self._text = text
         self._text_cache = None
+        self._balanced = False
+        if text and self._layout["mode"] != "rollup":
+            self._balance_timer.start()
+        before = self._total_lines
         self._update_height()
+        self._start_roll(before)
         self.update()
         self.height_changed.emit()
         if not text:
@@ -299,44 +448,76 @@ class _SubtitleTextWidget(QWidget):
             group.addAnimation(self._anim(prop, getattr(self, f"_{prop}_val"), end, duration, curve))
         self._run("out", group, callback)
 
-    def split_text(self, text: str) -> list:
-        fm = QFontMetrics(self._font)
+    def _avail_width(self) -> float:
         ow = self._outline_width if self._outline_enabled else 0
-        avail_w = self.width() - ow * 2
-        if avail_w <= 0 or fm.horizontalAdvance(text) <= avail_w:
-            return [text]
+        return self.width() - ow * 2
 
-        segments = []
-        while text:
-            if fm.horizontalAdvance(text) <= avail_w:
-                segments.append(text)
-                break
-            lo, hi = 1, len(text)
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if fm.horizontalAdvance(text[:mid]) <= avail_w:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            best = lo
-            break_at = best
-            for j in range(best - 1, max(best // 2, 0), -1):
-                if text[j] in _BREAK_CHARS:
-                    break_at = j + 1
-                    break
-            segments.append(text[:break_at].rstrip())
-            text = text[break_at:].lstrip()
+    def split_text(self, text: str) -> list:
+        return wrap_text(text, QFontMetrics(self._font), self._avail_width()) or [text]
 
-        return segments or [text]
+    def _balance_now(self):
+        if self._balanced or not self._text:
+            return
+        self._balanced = True
+        old = self._wrapped_lines
+        self._rewrap()
+        if self._wrapped_lines != old:
+            self._text_cache = None
+            self.update()
 
     def _rewrap(self):
-        self._wrapped_lines = self.split_text(self._text) if self._text else []
+        opts = self._layout
+        width = self._avail_width()
+        n = opts["max_lines"]
+        font = self._font
+        if not self._text and not (opts["mode"] == "rollup" and self._history):
+            self._draw_font = font
+            self._wrapped_lines = []
+            self._total_lines = 0
+            return
+        if opts["mode"] == "rollup":
+            fm = QFontMetrics(font)
+            lines = [ln for past in self._history for ln in wrap_text(past, fm, width)]
+            lines += wrap_text(self._text, fm, width)
+            self._total_lines = len(lines)
+            self._draw_font = font
+            self._wrapped_lines = lines[-n:] if n else lines
+            return
+        wrap = balance_lines if self._balanced else wrap_text
+        lines = wrap(self._text, QFontMetrics(font), width)
+        if opts["mode"] == "shrink" and n and len(lines) > n:
+            k = 1.0
+            while k > _SHRINK_MIN + 1e-6 and len(lines) > n:
+                k = max(_SHRINK_MIN, k - 0.05)
+                font = QFont(self._font)
+                font.setPointSizeF(self._font.pointSizeF() * k)
+                lines = wrap(self._text, QFontMetrics(font), width)
+        self._draw_font = font
+        if n and len(lines) > n:
+            if opts["mode"] == "wrap":
+                lines = lines[-n:] if opts["keep"] == "tail" else lines[:n]
+            else:
+                lines = _ellipsize(lines, n, opts["keep"], QFontMetrics(font), width)
+        self._total_lines = len(lines)
+        self._wrapped_lines = lines
+
+    def _start_roll(self, before: int):
+        if self._layout["mode"] != "rollup" or before <= 0 or self._total_lines <= before:
+            return
+        step = QFontMetrics(self._font).lineSpacing()
+        start = self._roll_val + step * min(self._total_lines - before, max(self._layout["max_lines"], 1))
+        if self._roll_anim is not None:
+            self._roll_anim.stop()
+        self._roll_anim = self._anim("roll", start, 0.0, 220, QEasingCurve.Type.OutCubic)
+        self._roll_val = start
+        self._roll_anim.start()
 
     def desired_height(self) -> int:
-        fm = QFontMetrics(self._font)
         ow = self._outline_width if self._outline_enabled else 0
+        if self._layout["fixed"]:
+            return QFontMetrics(self._font).lineSpacing() * self._layout["max_lines"] + ow * 2 + 4
         n = max(len(self._wrapped_lines), 1)
-        return fm.lineSpacing() * n + ow * 2 + 4
+        return QFontMetrics(self._draw_font).lineSpacing() * n + ow * 2 + 4
 
     def _update_height(self):
         self._rewrap()
@@ -381,9 +562,12 @@ class _SubtitleTextWidget(QWidget):
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        fm = QFontMetrics(self._font)
+        fm = QFontMetrics(self._draw_font)
         ow = self._outline_width if self._outline_enabled else 0
-        y = ow + fm.ascent()
+        block = fm.lineSpacing() * len(lines)
+        free = max(0, h - ow * 2 - 4 - block)
+        grow = self._layout["grow"]
+        y = ow + 2 + fm.ascent() + (free if grow == "up" else free / 2 if grow == "center" else 0)
 
         path = QPainterPath()
         for line in lines:
@@ -394,7 +578,7 @@ class _SubtitleTextWidget(QWidget):
                 lx = w - text_w - ow
             else:
                 lx = ow
-            path.addText(lx, y, self._font, line)
+            path.addText(lx, y, self._draw_font, line)
             y += fm.lineSpacing()
 
         if self._outline_enabled and self._outline_width > 0:
@@ -412,7 +596,7 @@ class _SubtitleTextWidget(QWidget):
         self._text_cache = pix
 
     def paintEvent(self, event):
-        if not self._text or self._content_opacity_val <= 0.0:
+        if not self._wrapped_lines or self._content_opacity_val <= 0.0:
             return
 
         if self._text_cache is None:
@@ -426,7 +610,9 @@ class _SubtitleTextWidget(QWidget):
         if self._bg_pixmap and not self._bg_pixmap.isNull():
             painter.drawPixmap(self.rect(), self._bg_pixmap)
 
-        dx, dy = self._slide_offset_x_val, self._slide_offset_y_val
+        dx, dy = self._slide_offset_x_val, self._slide_offset_y_val + self._roll_val
+        if self._roll_val:
+            painter.setClipRect(self.rect())
         if dx or dy:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawPixmap(QPointF(dx, dy), self._text_cache)
@@ -444,8 +630,9 @@ class SubtitleWindow(QWidget):
     position_changed = Signal()
     window_closed = Signal()
 
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, embedded=False):
         super().__init__()
+        self._embedded = embedded
         self._settings = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, settings)
         self._text_widgets = []
         self._sentences = []
@@ -467,6 +654,11 @@ class SubtitleWindow(QWidget):
         self._last_insert_time = 0.0
         self._min_display_ms = 1500
         self._height_anim = None
+        self._center_anchor = None
+        self._shrink_timer = QTimer(self)
+        self._shrink_timer.setSingleShot(True)
+        self._shrink_timer.setInterval(1000)
+        self._shrink_timer.timeout.connect(lambda: self._fit_height_animated(force=True))
         # Each outlined-text render costs tens of ms, so streaming updates are coalesced.
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -486,6 +678,8 @@ class SubtitleWindow(QWidget):
         return False
 
     def _clamp_to_screen(self):
+        if self._embedded:
+            return
         x, y = self.x(), self.y()
         if self._is_pos_visible(x, y):
             return
@@ -498,26 +692,22 @@ class SubtitleWindow(QWidget):
         self.move(nx, ny)
 
     def _setup_ui(self):
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
-        self.setWindowTitle("LiveTranslate Subtitle")
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-
         s = self._settings
-        w = s.get("window_width", 1000)
-        saved_x = s.get("window_x")
-        saved_y = s.get("window_y")
-        if saved_x is not None and saved_y is not None:
-            if self._is_pos_visible(saved_x, saved_y):
+        if not self._embedded:
+            self.setWindowFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+            )
+            self.setWindowTitle("LiveTranslate Subtitle")
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            saved_x = s.get("window_x")
+            saved_y = s.get("window_y")
+            if saved_x is not None and saved_y is not None and self._is_pos_visible(saved_x, saved_y):
                 self.move(saved_x, saved_y)
             else:
                 self.move(100, 100)
-        else:
-            self.move(100, 100)
-        self.setFixedWidth(w)
+        self.setFixedWidth(s.get("window_width", 1000))
 
         self._main_layout = QVBoxLayout(self)
         self._main_layout.setContentsMargins(0, 0, 0, 0)
@@ -534,23 +724,32 @@ class SubtitleWindow(QWidget):
         self._main_layout.addWidget(self._content)
 
         self._apply_background()
-        self._fit_height_animated()
-        self.set_click_through(self._click_through)
+        self._fit_height_snap()
+        if not self._embedded:
+            self.set_click_through(self._click_through)
 
     def _rebuild_text_widgets(self):
-        for w in self._text_widgets:
-            self._content_layout.removeWidget(w)
-            w.deleteLater()
+        while self._content_layout.count():
+            item = self._content_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
         self._text_widgets = []
 
+        opts = layout_options(self._settings)
+        # Spare height while a shrink is pending goes to the side the window grows towards.
+        if opts["grow"] in ("up", "center"):
+            self._content_layout.addStretch(1)
         for line_cfg in self._settings.get("lines", []):
             if not line_cfg.get("enabled", True):
                 continue
             tw = _SubtitleTextWidget()
             tw.set_config(line_cfg)
+            tw.set_layout(opts)
             tw.height_changed.connect(self._fit_height_animated)
             self._text_widgets.append(tw)
             self._content_layout.addWidget(tw)
+        if opts["grow"] in ("down", "center"):
+            self._content_layout.addStretch(1)
 
     def _apply_background(self):
         s = self._settings
@@ -580,27 +779,49 @@ class SubtitleWindow(QWidget):
                 total += spacing
         return max(total, 20)
 
+    def _target_y(self, old_h, new_h):
+        grow = layout_options(self._settings)["grow"]
+        if grow == "up":
+            return self.y() + old_h - new_h
+        if grow == "down":
+            return self.y()
+        if self._center_anchor is None:
+            self._center_anchor = self.y() + old_h / 2
+        return round(self._center_anchor - new_h / 2)
+
     def _fit_height_snap(self):
+        self._shrink_timer.stop()
         new_h = self._calc_target_height()
         old_h = self.height()
         if new_h == old_h:
             return
         if self._height_anim and self._height_anim.state() != QPropertyAnimation.State.Stopped:
             self._height_anim.stop()
-        self.move(self.x(), self.y() - (new_h - old_h) // 2)
+        target_y = self._target_y(old_h, new_h)
+        self._center_anchor = None
         self.setFixedHeight(new_h)
+        self.move(self.x(), target_y)
         self._clamp_to_screen()
         self.position_changed.emit()
 
-    def _fit_height_animated(self):
+    def _fit_height_animated(self, force=False):
         new_h = self._calc_target_height()
         old_h = self.height()
         if new_h == old_h:
+            self._shrink_timer.stop()
             return
-        if self._height_anim and self._height_anim.state() != QPropertyAnimation.State.Stopped:
+        if new_h < old_h and not force:
+            # Streaming text often flips between line counts; only shrink once it settles.
+            if not self._shrink_timer.isActive():
+                self._shrink_timer.start()
+            return
+        self._shrink_timer.stop()
+        running = self._height_anim and self._height_anim.state() != QPropertyAnimation.State.Stopped
+        if running:
             self._height_anim.stop()
-
-        target_y = self.y() - (new_h - old_h) // 2
+        else:
+            self._center_anchor = None
+        target_y = self._target_y(old_h, new_h)
         self.setMinimumHeight(min(old_h, new_h))
         self.setMaximumHeight(max(old_h, new_h))
 
@@ -612,6 +833,7 @@ class SubtitleWindow(QWidget):
 
         def on_finished():
             self.setFixedHeight(new_h)
+            self._center_anchor = None
             self._clamp_to_screen()
             self.position_changed.emit()
         anim.finished.connect(on_finished)
@@ -629,7 +851,9 @@ class SubtitleWindow(QWidget):
 
         self._apply_background()
         self._refresh_display()
-        self.set_click_through(self._settings.get("click_through", False))
+        self._fit_height_snap()
+        if not self._embedded:
+            self.set_click_through(self._settings.get("click_through", False))
         self._restart_auto_hide_timer()
 
     def _restart_auto_hide_timer(self):
@@ -711,10 +935,11 @@ class SubtitleWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._apply_click_through()
+        if not self._embedded:
+            self._apply_click_through()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if not self._embedded and event.button() == Qt.MouseButton.MiddleButton:
             self._drag_pos = (
                 event.globalPosition().toPoint()
                 - self.frameGeometry().topLeft()
@@ -942,4 +1167,6 @@ class SubtitleWindow(QWidget):
             tw._slide_offset_x_val = 0.0
             tw._slide_offset_y_val = 0.0
             tw.set_text("")
+            tw._history.clear()
+            tw._update_height()
         self._fit_height_snap()

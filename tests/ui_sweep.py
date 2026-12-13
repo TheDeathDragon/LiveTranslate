@@ -301,6 +301,15 @@ def run_variant(name, extra):
     overlay._show_more_menu()
     settle(100)
     totals[f"{name} overlay menus"] += sweep_popup_menus(f"{name} overlay more menu")
+    from tray_menu import TrayIcon
+
+    tray = TrayIcon()
+    tray.bind_overlay(overlay)
+    tray.refresh_requested.connect(lambda: tray.set_models(MODELS, saved.get("active_model", 0)))
+    tray.export_requested.connect(lambda mode: overlay.export_messages(mode, parent=panel))
+    tray.menu.aboutToShow.emit()
+    totals[f"{name} tray menu"] = sweep_menu(tray.menu, f"{name} tray menu")
+    tray.deleteLater()
     live._shutdown_obs()
     for w in (panel, overlay, subwin):
         w.close()

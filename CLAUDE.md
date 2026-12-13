@@ -36,6 +36,7 @@ main.py (LiveTranslateApp)
   |-- asr_sherpa.py        sherpa-onnx SenseVoice int8 backend (default, torch-free), token timestamps as result["words"]
   |-- local_agreement.py   LocalAgreement-2 hypothesis buffer for incremental ASR (pure logic)
   |-- web_subtitles.py     OBS browser source: stdlib HTTP + SSE subtitle page
+  |-- subtitle_layout.py   Long-text layout options shared by the subtitle window and the OBS page (no Qt)
   |-- asr_engine.py        faster-whisper (Whisper) backend
   |-- asr_runtime.py       On-demand Whisper runtime (PyPI wheels, CUDA libs) for the torch-free build, GPU detection
   |-- asr_funasr.py        Unified FunASR engine, dispatches to model-family adapters
@@ -53,6 +54,7 @@ main.py (LiveTranslateApp)
   |-- dialogs.py           Setup wizard, model download/load dialogs, ModelEditDialog
   |-- benchmark.py         Translation benchmark (BENCH_SENTENCES, run_benchmark())
   |-- log_window.py        Real-time log viewer
+  |-- tray_menu.py         Fluent tray icon menu (TrayIcon: signals out, setters in, left click toggles the overlay)
   |-- local_mt.py          One-click llama.cpp backend: resumable multi-source download, LocalServer
   |-- anki.py              AnkiConnect client (add word/sentence cards from the overlay)
   |-- transcript_writer.py Transcript history: SQLite store + live TXT/SRT/CSV files, export rendering
@@ -104,9 +106,10 @@ Standalone transparent window for OBS capture, separate from the main overlay:
 - `_SubtitleTextWidget`: QPainterPath-based outlined text rendering per line, with automatic word-wrap and entry/exit animations
 - Text rendered to cached QPixmap; animations only blit the cached image (no per-frame path rendering)
 - Each line has independent font, color, outline, alignment, animation settings
-- Long text auto-wraps at punctuation/word boundaries, expanding widget height for multiple lines
+- Wrapping: `wrap_text()` uses Qt's UAX #14 `QTextBoundaryFinder` plus CJK kinsoku (`_NO_START`/`_NO_END`), Korean breaks only at spaces; 800 ms after the text stops changing `balance_lines()` re-wraps once if the last line is a short orphan
+- Long-text layout (window settings `layout_mode` wrap/ellipsis/shrink/rollup, `max_lines` 0-4 with 0 = no limit, `overflow_keep` tail/head, `fixed_height`, `grow` up/center/down; `subtitle_layout.layout_options()` normalizes, `LAYOUT_PRESETS` are what the settings combo applies). Saved settings without `layout_mode` get `_LEGACY_LAYOUT` (no limit, height follows text, center anchor) in `_merge_settings`; new installs default to wrap, 2 lines, fixed height, grow up. Fixed height reserves `max_lines` and never resizes the native window; auto height anchors on the grow side (no drift) and delays shrinking 1 s. Rollup keeps per-line history and animates the `roll` offset. The settings page shows `_SubtitlePreview`, an embedded `SubtitleWindow(embedded=True)` scaled to the page and fed sample lines while visible. The OBS page follows the same options
 - `desired_height()` returns height based on wrapped line count (never 0), preventing window collapse when empty
-- Window height animates smoothly (150ms OutCubic) when wrap count changes, keeping vertical center stable
+- In auto-height mode the window height animates (150ms OutCubic) when the line count changes, anchored on the grow side
 - Animation order: exit animation → height change → entry animation
 - A line animates only when the set of sentence ids it shows changes and the new text is not a growth of the old one; streaming partials and tentative updates replace text in place, coalesced by a 60ms refresh timer (a new sentence, settings and clear render at once). Updates during an exit animation only replace the pending text
 - Settings UI in `subtitle_settings.py`: grid layout, text lines as list with double-click edit dialog
@@ -160,7 +163,7 @@ Custom-painted frameless window (rounded background painted in `paintEvent` from
 
 ### OBS browser source
 
-`web_subtitles.SubtitleServer` (127.0.0.1:7355 by default, optional LAN bind) serves `/`, `/events` (SSE) and `/state`. Style comes from the subtitle window settings plus custom CSS. `main.py` publishes the same events it sends to the subtitle window, honoring stable mode; `overlay.cleared` clears it.
+`web_subtitles.SubtitleServer` (127.0.0.1:7355 by default, optional LAN bind) serves `/`, `/events` (SSE) and `/state`. Style comes from the subtitle window settings (`main.apply_obs_settings` merges them with `DEFAULT_SUBTITLE_WIN_SETTINGS`) plus custom CSS; style events and the boot JSON carry `layout_options()`. Like the subtitle window, the page renders one `.ln-N > .tx` element per enabled line with the kept sentences joined by " | "; fixed height and max lines are CSS (`calc(font-size * 1.3 * n)`), ellipsis/shrink fit by measuring in JS, rollup keeps per-line history and animates with the Web Animations API, and `grow` anchors the box in the page (up = bottom). `main.py` publishes the same events it sends to the subtitle window, honoring stable mode; `overlay.cleared` clears it.
 
 ### Fonts
 

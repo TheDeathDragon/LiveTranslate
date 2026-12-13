@@ -261,7 +261,7 @@ def test_style_to_css_outline_alignment_and_custom():
     assert "paint-order: stroke fill" in css
     assert "text-align: right" in css
     assert '"Arial", sans-serif' in css
-    assert "overflow-y: auto" in css
+    assert "overflow: hidden" in css
     for name in ("fade", "slide_left", "slide_right", "slide_up", "slide_down"):
         assert f"@keyframes {name} " in css
     assert css.index("text-align: right") < css.index("/*OBS_CUSTOM*/")
@@ -341,3 +341,42 @@ def test_publish_obs_skips_when_server_is_stopped():
     server.running = True
     main.LiveTranslateApp._publish_obs(app, {"type": "clear"})
     server.publish.assert_called_once_with({"type": "clear"})
+
+
+def _line(size=20):
+    return {"type": "original", "enabled": True, "font_size": size}
+
+
+def test_style_to_css_follows_layout_options():
+    fixed = style_to_css({"layout_mode": "wrap", "max_lines": 2, "fixed_height": True, "grow": "up", "lines": [_line()]})
+    assert "height: calc(20pt * 1.3 * 2)" in fixed
+    assert "max-height: calc(20pt" not in fixed
+    assert ".ln.empty" not in fixed
+    assert "justify-content: flex-end" in fixed
+    auto = style_to_css({"layout_mode": "wrap", "max_lines": 3, "fixed_height": False, "grow": "down", "lines": [_line(30)]})
+    assert "max-height: calc(30pt * 1.3 * 3)" in auto
+    assert ".ln.empty { display: none; }" in auto
+    assert "justify-content: flex-start" in auto
+    unlimited = style_to_css({"layout_mode": "wrap", "max_lines": 0, "lines": [_line()]})
+    assert "calc(20pt" not in unlimited
+
+
+def test_snapshot_and_style_event_carry_layout(srv):
+    client = srv.register()
+    srv.set_style({"layout_mode": "rollup", "max_lines": 0, "lines": [_line()]})
+    event = client.get_nowait()
+    assert event["layout"] == {"mode": "rollup", "max_lines": 3, "keep": "tail", "fixed": False, "grow": "center"}
+    assert srv.snapshot()["layout"]["mode"] == "rollup"
+    assert '"layout":{"mode":"rollup"' in srv.page()
+
+
+def test_obs_style_gets_subtitle_defaults():
+    main = pytest.importorskip("main")
+    app = MagicMock()
+    app._obs = MagicMock(running=False)
+    main.LiveTranslateApp.apply_obs_settings(app, {})
+    style = app._obs.set_style.call_args[0][0]
+    assert style["layout_mode"] == "wrap" and style["fixed_height"] is True
+    assert style["lines"]
+    main.LiveTranslateApp.apply_obs_settings(app, {"window_width": 900})
+    assert app._obs.set_style.call_args[0][0]["max_lines"] == 0

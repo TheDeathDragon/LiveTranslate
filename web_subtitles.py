@@ -12,6 +12,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
+from subtitle_layout import layout_options
+
 KEEPALIVE_SECONDS = 15
 CLIENT_QUEUE_SIZE = 32
 MAX_CLIENTS = 16
@@ -30,7 +32,7 @@ _KEYFRAMES = """
 @keyframes slide_down_out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(100%); } }
 """.strip()
 
-_PAGE = """<!DOCTYPE html>
+_PAGE = r"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -45,10 +47,13 @@ _PAGE = """<!DOCTYPE html>
 (function () {
   var boot = JSON.parse(document.getElementById("boot").textContent || "{}");
   var style = boot.style || {};
+  var layout = boot.layout || {};
   var messages = boot.lines || [];
+  var history = {};
   var hideTimer = null;
   var source = null;
   var subs = document.getElementById("subs");
+  var SHRINK_MIN = 0.7;
 
   function limit() {
     var n = parseInt(style.sentences, 10);
@@ -65,42 +70,136 @@ _PAGE = """<!DOCTYPE html>
     return msg.original || "";
   }
 
+  function lineHeight(tx) {
+    return parseFloat(getComputedStyle(tx).fontSize) * 1.3;
+  }
+
+  function lineCount(tx) {
+    return Math.round(tx.offsetHeight / lineHeight(tx));
+  }
+
+  function fits(tx, text, n) {
+    tx.textContent = text;
+    return lineCount(tx) <= n;
+  }
+
+  function ellipsize(tx, text, n) {
+    if (fits(tx, text, n)) return;
+    var lo, hi, mid;
+    if (layout.keep === "head") {
+      lo = 0; hi = text.length;
+      while (lo < hi) {
+        mid = Math.ceil((lo + hi) / 2);
+        if (fits(tx, text.slice(0, mid).replace(/\s+$/, "") + "...", n)) lo = mid; else hi = mid - 1;
+      }
+      tx.textContent = text.slice(0, lo).replace(/\s+$/, "") + "...";
+    } else {
+      lo = 0; hi = text.length;
+      while (lo < hi) {
+        mid = Math.floor((lo + hi) / 2);
+        if (fits(tx, "..." + text.slice(mid).replace(/^\s+/, ""), n)) hi = mid; else lo = mid + 1;
+      }
+      tx.textContent = "..." + text.slice(lo).replace(/^\s+/, "");
+    }
+  }
+
+  function fill(el, tx, text, li) {
+    var n = layout.max_lines || 0;
+    var mode = layout.mode || "wrap";
+    tx.style.fontSize = "";
+    if (mode === "rollup") {
+      var before = tx.offsetHeight;
+      tx.textContent = "";
+      var parts = (history[li] || []).concat(text ? [text] : []);
+      for (var i = 0; i < parts.length; i++) {
+        var row = document.createElement("div");
+        row.textContent = parts[i];
+        tx.appendChild(row);
+      }
+      el.style.justifyContent = "flex-end";
+      var grown = tx.offsetHeight - before;
+      if (before > 0 && grown > 0 && tx.animate) {
+        var shift = Math.min(grown, n * lineHeight(tx));
+        tx.animate([{transform: "translateY(" + shift + "px)"}, {transform: "none"}],
+                   {duration: 220, easing: "cubic-bezier(0.33, 1, 0.68, 1)"});
+      }
+      return;
+    }
+    tx.textContent = text;
+    if (n && mode === "shrink" && lineCount(tx) > n) {
+      var base = parseFloat(getComputedStyle(tx).fontSize);
+      var k = 1;
+      while (k > SHRINK_MIN + 1e-6 && lineCount(tx) > n) {
+        k = Math.max(SHRINK_MIN, k - 0.05);
+        tx.style.fontSize = (base * k) + "px";
+      }
+    }
+    if (n && mode !== "wrap") ellipsize(tx, text, n);
+    var over = n && lineCount(tx) > n;
+    var grow = layout.grow || "center";
+    if (over) el.style.justifyContent = layout.keep === "head" ? "flex-start" : "flex-end";
+    else el.style.justifyContent = grow === "up" ? "flex-end" : grow === "down" ? "flex-start" : "center";
+  }
+
   function render() {
     var n = limit();
     if (messages.length > n) messages = messages.slice(messages.length - n);
-    var prev = {};
-    var old = subs.querySelectorAll(".ln");
-    for (var i = 0; i < old.length; i++) {
-      prev[old[i].getAttribute("data-key")] = old[i].textContent;
-    }
-    subs.textContent = "";
     var lines = style.lines || [];
-    for (var m = 0; m < messages.length; m++) {
-      var msg = messages[m];
-      var block = document.createElement("div");
-      block.className = "msg";
-      var any = false;
-      for (var li = 0; li < lines.length; li++) {
-        var line = lines[li] || {};
-        if (line.enabled === false) continue;
-        var text = textFor(msg, line);
-        if (!text) continue;
-        any = true;
-        var el = document.createElement("div");
-        var key = String(msg.id) + ":" + li;
-        el.setAttribute("data-key", key);
-        el.className = "ln ln-" + li;
-        var anim = line.entry_animation || "none";
-        if (anim !== "none" && prev[key] !== text && !msg.partial) {
-          el.className += " enter";
-          el.style.animationName = anim;
-          el.style.animationDuration = (parseInt(line.animation_duration, 10) || 300) + "ms";
-        }
-        el.textContent = text;
-        block.appendChild(el);
+    var seen = {};
+    for (var li = 0; li < lines.length; li++) {
+      var line = lines[li] || {};
+      if (line.enabled === false) continue;
+      seen[li] = true;
+      var parts = [], ids = [], partial = false;
+      for (var m = 0; m < messages.length; m++) {
+        var t = textFor(messages[m], line);
+        if (!t) continue;
+        parts.push(t);
+        ids.push(messages[m].id);
+        partial = partial || !!messages[m].partial;
       }
-      if (any) subs.appendChild(block);
+      var text = parts.join(" | ");
+      var key = ids.join(",");
+      var el = subs.querySelector(".ln-" + li);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "ln ln-" + li;
+        var inner = document.createElement("div");
+        inner.className = "tx";
+        el.appendChild(inner);
+        var next = null;
+        for (var j = li + 1; j < lines.length && !next; j++) next = subs.querySelector(".ln-" + j);
+        subs.insertBefore(el, next);
+      }
+      var tx = el.firstChild;
+      if ((line.type || "original") === "translation" && line.lang) tx.lang = line.lang;
+      else tx.removeAttribute("lang");
+      var prev = el.getAttribute("data-text") || "";
+      var growth = prev && text.indexOf(prev) === 0;
+      if (layout.mode === "rollup" && prev && text !== prev && !growth) {
+        history[li] = (history[li] || []).concat([prev]).slice(-8);
+      }
+      var anim = line.entry_animation || "none";
+      var animate = anim !== "none" && layout.mode !== "rollup" && text && !partial &&
+        key !== (el.getAttribute("data-ids") || "") && !growth;
+      el.setAttribute("data-text", text);
+      el.setAttribute("data-ids", key);
+      el.classList.toggle("empty", !text && !(history[li] || []).length);
+      fill(el, tx, text, li);
+      if (animate) {
+        el.classList.add("enter");
+        el.style.animationName = "none";
+        void el.offsetWidth;
+        el.style.animationDuration = (parseInt(line.animation_duration, 10) || 300) + "ms";
+        el.style.animationName = anim;
+      }
     }
+    var all = subs.querySelectorAll(".ln");
+    for (var k = 0; k < all.length; k++) {
+      var idx = parseInt(all[k].className.replace(/.*ln-(\d+).*/, "$1"), 10);
+      if (!seen[idx]) all[k].remove();
+    }
+    subs.classList.toggle("blank", !subs.querySelector(".ln:not(.empty)"));
     subs.scrollTop = subs.scrollHeight;
   }
 
@@ -167,11 +266,16 @@ _PAGE = """<!DOCTYPE html>
     if (msg.type === "upsert") upsert(msg);
     else if (msg.type === "clear") {
       messages = [];
+      history = {};
+      subs.textContent = "";
       render();
       if (hideTimer) clearTimeout(hideTimer);
       show();
     } else if (msg.type === "style") {
       style = msg.style || {};
+      layout = msg.layout || {};
+      history = {};
+      subs.textContent = "";
       applyCss(msg.css || "");
       render();
     }
@@ -239,17 +343,20 @@ def _font_family(name):
     return f'"{safe}", {generic}'
 
 
-def _line_css(index, line):
+def _line_css(index, line, layout):
     align = line.get("align") or "center"
     if align not in ("left", "center", "right"):
         align = "center"
+    size = _as_int(line.get("font_size"), 24)
     rules = [
         f"font-family: {_font_family(line.get('font_family'))}",
-        f"font-size: {_as_int(line.get('font_size'), 24)}pt",
+        f"font-size: {size}pt",
         f"color: {_rgba(line.get('color') or '#FFFFFF', line.get('opacity', 255))}",
         f"text-align: {align}",
-        "line-height: 1.3",
     ]
+    n = layout["max_lines"]
+    if n:
+        rules.append(f"{'height' if layout['fixed'] else 'max-height'}: calc({size}pt * 1.3 * {n})")
     if line.get("outline_enabled", True):
         width = _as_int(line.get("outline_width"), 2)
         if width > 0:
@@ -258,36 +365,49 @@ def _line_css(index, line):
     return f".ln-{index} {{ {'; '.join(rules)}; }}"
 
 
+_ANCHOR = {"up": "flex-end", "center": "center", "down": "flex-start"}
+
+
 def style_to_css(style):
     style = style or {}
+    layout = layout_options(style)
     width = _as_int(style.get("window_width"), 1000)
     spacing = _as_int(style.get("line_spacing"), 8)
     radius = _as_int(style.get("border_radius"), 8)
     bg = _rgba(style.get("bg_color") or "#000000", style.get("bg_opacity", 0))
     parts = [
         _KEYFRAMES,
-        "html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }",
+        "html { height: 100%; }",
         (
-            "#subs { box-sizing: border-box; "
+            "body { margin: 0; height: 100%; background: transparent; overflow: hidden; "
+            f"display: flex; flex-direction: column; justify-content: {_ANCHOR[layout['grow']]}; }}"
+        ),
+        (
+            "#subs { box-sizing: border-box; flex: none; "
             f"width: {width}px; max-width: 100%; max-height: 100%; margin: 0 auto; "
-            f"overflow-y: auto; background: {bg}; border-radius: {radius}px; "
+            f"overflow: hidden; background: {bg}; border-radius: {radius}px; "
             f"padding: 12px 16px; display: flex; flex-direction: column; gap: {spacing}px; }}"
         ),
-        "#subs::-webkit-scrollbar { width: 0; height: 0; }",
-        ".msg { display: flex; flex-direction: column; gap: 2px; }",
-        ".ln { white-space: pre-wrap; word-break: break-word; }",
+        "#subs.blank { visibility: hidden; }",
+        ".ln { display: flex; flex-direction: column; overflow: hidden; flex: none; }",
+        "" if layout["fixed"] else ".ln.empty { display: none; }",
+        (
+            ".tx { flex: none; line-height: 1.3; white-space: pre-wrap; overflow-wrap: anywhere; "
+            "line-break: strict; text-wrap: pretty; }"
+        ),
+        ".tx:lang(ko) { word-break: keep-all; }",
         ".ln.enter { animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); animation-fill-mode: both; }",
         "#subs.hiding { animation-timing-function: ease-in; animation-fill-mode: forwards; }",
         "#subs.hidden { visibility: hidden; }",
     ]
     for index, line in enumerate(style.get("lines") or []):
         if isinstance(line, dict) and line.get("enabled", True) is not False:
-            parts.append(_line_css(index, line))
+            parts.append(_line_css(index, line, layout))
     custom = str(style.get("obs_css") or "")
     custom = re.sub(r"</style", "", custom, flags=re.IGNORECASE)
     if custom.strip():
         parts.append(custom)
-    return "\n".join(parts) + "\n"
+    return "\n".join(p for p in parts if p) + "\n"
 
 
 def _json_embed(data):
@@ -539,7 +659,7 @@ class SubtitleServer:
         with self._lock:
             self._style = style
             self._trim_locked()
-            payload = {"type": "style", "style": style, "css": style_to_css(style)}
+            payload = {"type": "style", "style": style, "css": style_to_css(style), "layout": layout_options(style)}
             clients = list(self._clients)
         for client_queue in clients:
             _offer(client_queue, payload)
@@ -550,6 +670,7 @@ class SubtitleServer:
                 "lines": [_copy_message(item) for item in self._messages],
                 "style": copy.deepcopy(self._style),
                 "css": style_to_css(self._style),
+                "layout": layout_options(self._style),
             }
 
     def page(self):

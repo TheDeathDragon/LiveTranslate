@@ -51,6 +51,20 @@ def test_daily_txt_keeps_message_order(tmp_path):
     store.close()
 
 
+def test_late_error_keeps_a_waiting_translation(tmp_path):
+    w = _writer(tmp_path)
+    w.write_original(1, "t", "first", "en")
+    w.write_original(2, "t", "second", "en")
+    w.write_translation(2, "第二")
+    w.finalize_no_translation(2)
+    w.write_translation(1, "第一")
+    w.close()
+    store = tw.TranscriptStore(tmp_path / tw.DB_NAME)
+    [s] = store.sessions()
+    assert [e["translation"] for e in store.entries([s["id"]])] == ["第一", "第二"]
+    store.close()
+
+
 def test_second_launch_appends_to_the_same_day(tmp_path):
     for i in range(2):
         w = _writer(tmp_path)
