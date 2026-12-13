@@ -68,3 +68,15 @@ def test_accent_and_theme_switches_do_not_crash(monkeypatch):
         assert QApplication.instance().style() is style
     finally:
         panel.close()
+
+
+def test_max_speech_defaults_to_auto_and_keeps_fixed(monkeypatch):
+    for saved, expected in (({}, "auto"), ({"max_speech_mode": "fixed", "max_speech_duration": 3.0}, "fixed")):
+        panel, _ = _panel(monkeypatch, saved, [], [])
+        try:
+            panel._apply_settings()
+            assert panel.get_settings()["max_speech_mode"] == expected
+            assert panel._max_speech.isEnabled() == (expected == "fixed")
+        finally:
+            panel.deleteLater()
+            QApplication.processEvents()

@@ -92,6 +92,11 @@ class OnnxSilero:
         return prob
 
 
+AUTO_MAX_RANGE = (3.0, 8.0)
+AUTO_MAX_START = 5.0
+AUTO_MAX_CONTINUOUS = 4.0
+
+
 class VADProcessor:
     def __init__(
         self,
@@ -106,6 +111,12 @@ class VADProcessor:
         self.energy_threshold = 0.02
         self.min_speech_samples = int(min_speech_duration * sample_rate)
         self.max_speech_samples = int(max_speech_duration * sample_rate)
+        self._fixed_max_samples = self.max_speech_samples
+        self._max_mode = "fixed"
+        self._utterance_samples = 0
+        self._utterance_continuous = 0
+        # (seconds, False) per utterance ended by a pause, (None, True) per AUTO_MAX_RANGE[1] of nonstop speech
+        self._utterance_history = collections.deque(maxlen=20)
         self._chunk_duration = chunk_duration
         self.mode = "silero"
         self._requested_mode = "silero"
@@ -160,6 +171,35 @@ class VADProcessor:
             )
             self._silence_limit = new_limit
 
+    def _update_auto_max(self, step: bool = True):
+        hist = list(self._utterance_history)
+        if len(hist) < 4:
+            return
+        natural = sorted(d for d, forced in hist if not forced)
+        continuous_ratio = 1 - len(natural) / len(hist)
+        if len(natural) >= 3 and continuous_ratio < 0.5:
+            target = natural[min(len(natural) - 1, int(len(natural) * 0.75))] * 1.2
+        else:
+            target = AUTO_MAX_CONTINUOUS
+        lo = max(AUTO_MAX_RANGE[0], self.min_speech_samples / self.sample_rate + 1.0)
+        target = max(lo, min(AUTO_MAX_RANGE[1], target))
+        current = self.max_speech_samples / self.sample_rate
+        new = current + max(-0.5, min(0.5, target - current)) if step else target
+        if abs(new - current) >= 0.05:
+            self.max_speech_samples = int(new * self.sample_rate)
+            log.info(f"Auto max speech: {new:.1f}s (target {target:.1f}s, continuous {continuous_ratio:.0%})")
+
+    def _record_utterance(self, seconds, continuous: bool):
+        self._utterance_history.append((seconds, continuous))
+        if self._max_mode == "auto":
+            self._update_auto_max()
+
+    def _end_utterance(self, record: bool):
+        if record and self._utterance_samples and not self._utterance_continuous:
+            self._record_utterance(self._utterance_samples / self.sample_rate, False)
+        self._utterance_samples = 0
+        self._utterance_continuous = 0
+
     def update_settings(self, settings: dict):
         requested = settings.get("vad_mode")
         # Retry a failed Silero load only when the requested mode changes, not on every save.
@@ -177,9 +217,17 @@ class VADProcessor:
                 settings["min_speech_duration"] * self.sample_rate
             )
         if "max_speech_duration" in settings:
-            self.max_speech_samples = int(
-                settings["max_speech_duration"] * self.sample_rate
-            )
+            self._fixed_max_samples = int(settings["max_speech_duration"] * self.sample_rate)
+            if self._max_mode == "fixed":
+                self.max_speech_samples = self._fixed_max_samples
+        mode = settings.get("max_speech_mode")
+        if mode in ("auto", "fixed") and mode != self._max_mode:
+            self._max_mode = mode
+            if mode == "auto":
+                self.max_speech_samples = int(AUTO_MAX_START * self.sample_rate)
+                self._update_auto_max(step=False)
+            else:
+                self.max_speech_samples = self._fixed_max_samples
         if "silence_mode" in settings:
             self._silence_mode = settings["silence_mode"]
         if "silence_duration" in settings:
@@ -188,6 +236,7 @@ class VADProcessor:
                 self._silence_limit = self._seconds_to_chunks(self._fixed_silence_dur)
         log.info(
             f"VAD settings updated: mode={self.mode}, threshold={self.threshold}, "
+            f"max={self._max_mode} {self.max_speech_samples / self.sample_rate:.1f}s, "
             f"silence={self._silence_mode} "
             f"({self._silence_limit} chunks = {self._silence_limit * self._chunk_duration:.2f}s)"
         )
@@ -291,6 +340,7 @@ class VADProcessor:
                     self._speech_buffer.append(pre_chunk)
                     self._confidence_history.append(effective_threshold)
                     self._speech_samples += len(pre_chunk)
+                    self._utterance_samples += len(pre_chunk)
                 self._pre_buffer.clear()
 
             self._is_speaking = True
@@ -298,11 +348,13 @@ class VADProcessor:
             self._speech_buffer.append(audio_chunk)
             self._confidence_history.append(confidence)
             self._speech_samples += len(audio_chunk)
+            self._utterance_samples += len(audio_chunk)
         elif self._is_speaking:
             self._silence_counter += 1
             self._speech_buffer.append(audio_chunk)
             self._confidence_history.append(confidence)
             self._speech_samples += len(audio_chunk)
+            self._utterance_samples += len(audio_chunk)
         else:
             self._pre_buffer.append(audio_chunk)
 
@@ -311,14 +363,18 @@ class VADProcessor:
 
         if self._is_speaking and self._silence_counter >= eff_silence_limit:
             if self._speech_samples >= self.min_speech_samples:
-                return self._flush_segment()
+                segment = self._flush_segment()
+                self._end_utterance(segment is not None)
+                return segment
             elif self._was_trimmed:
                 # Interim ASR already committed the head; the remainder must not be dropped.
                 log.debug(
                     f"Short segment after trim ({self._speech_samples / self.sample_rate:.1f}s), "
                     f"force flushing for interim final"
                 )
-                return self.force_flush()
+                segment = self.force_flush()
+                self._end_utterance(True)
+                return segment
             else:
                 # Too short: keep the buffer so it merges with the next speech onset.
                 log.debug(
@@ -384,6 +440,9 @@ class VADProcessor:
         if not self._speech_buffer:
             return None
 
+        while self._utterance_samples > (self._utterance_continuous + 1) * AUTO_MAX_RANGE[1] * self.sample_rate:
+            self._utterance_continuous += 1
+            self._record_utterance(None, True)
         split_idx = self._find_best_split_index()
 
         if split_idx <= 0:
@@ -479,6 +538,7 @@ class VADProcessor:
         return segment
 
     def flush(self):
+        self._end_utterance(False)
         if self._speech_samples >= self.min_speech_samples:
             return self._flush_segment()
         self._reset()

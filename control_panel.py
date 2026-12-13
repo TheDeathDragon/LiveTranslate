@@ -703,8 +703,12 @@ class ControlPanel(FluentWindow):
 
         self._min_speech = self._dspin(0.1, 5.0, 0.1, s.get("min_speech_duration", 2.0))
         p.add(Row(t("row_min_speech"), None, self._min_speech))
+        self._max_speech_mode = combo([("auto", t("silence_auto")), ("fixed", t("silence_fixed"))], s.get("max_speech_mode", "auto"), 140)
         self._max_speech = self._dspin(2.0, 30.0, 1.0, s.get("max_speech_duration", 6.0))
-        p.add(Row(t("row_max_speech"), t("desc_max_speech"), self._max_speech))
+        self._max_speech_mode.currentIndexChanged.connect(self._on_max_speech_mode_changed)
+        r = p.add(Row(t("row_max_speech"), t("desc_max_speech"), self._max_speech_mode))
+        r.add(self._max_speech)
+        self._max_speech.setEnabled(s.get("max_speech_mode", "auto") != "auto")
         self._silence_mode = combo([("auto", t("silence_auto")), ("fixed", t("silence_fixed"))], s.get("silence_mode", "auto"), 140)
         self._silence_duration = self._dspin(0.1, 3.0, 0.1, s.get("silence_duration", 0.8))
         self._silence_mode.currentIndexChanged.connect(self._on_silence_mode_changed)
@@ -1012,6 +1016,10 @@ class ControlPanel(FluentWindow):
         self._current_settings["energy_threshold"] = value / 1000.0
         if not self._energy_slider.isSliderDown():
             self._auto_save()
+
+    def _on_max_speech_mode_changed(self):
+        self._max_speech.setEnabled(self._max_speech_mode.currentData() == "fixed")
+        self._auto_save()
 
     def _on_silence_mode_changed(self):
         self._silence_duration.setEnabled(self._silence_mode.currentData() == "fixed")
@@ -1807,6 +1815,7 @@ class ControlPanel(FluentWindow):
         s["anki_back"] = self._anki_back.text()
         s["min_speech_duration"] = round(self._min_speech.value(), 2)
         s["max_speech_duration"] = round(self._max_speech.value(), 2)
+        s["max_speech_mode"] = self._max_speech_mode.currentData() or "auto"
         s["silence_mode"] = self._silence_mode.currentData() or "auto"
         s["silence_duration"] = round(self._silence_duration.value(), 2)
         s["incremental_asr"] = self._incremental_asr_cb.isChecked()

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-14
+- Automatic longest speech: by default the limit follows the speaker's rhythm between 3 and 8 seconds, about 4 to 5 seconds for nonstop livestream talk while dialogue with normal pauses keeps whole sentences; switch back to fixed in Settings > Recognition
+- Fixed: the settings window could not be dragged after minimizing or closing it from the title bar
+
 ## 2026-12-13
 - Redesigned interface: the settings window, overlay, subtitle settings and all dialogs now share one Fluent design, with light and dark themes and accent colors; the interface uses system fonts and no longer downloads fonts
 - Overlay: the translation shows above the original, new messages fade in and scrolling is animated; details shown on hover, such as the time, get their own row, so long messages no longer re-wrap; older messages fade but stay readable

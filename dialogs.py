@@ -542,6 +542,7 @@ class SetupWizardDialog(_LiveLogDialog):
                 "energy_threshold": 0.02,
                 "min_speech_duration": 1.0,
                 "max_speech_duration": 8.0,
+                "max_speech_mode": "auto",
                 "silence_mode": "auto",
                 "silence_duration": 0.8,
                 "asr_language": "auto",

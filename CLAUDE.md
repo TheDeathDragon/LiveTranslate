@@ -207,6 +207,7 @@ Continuous speech is processed incrementally to reduce latency (enabled by `incr
 
 - **Progressive silence**: Buffer越长接受越短的停顿切分 (<3s=full, 3-6s=half, 6-10s=quarter of silence_limit)
 - **Adaptive silence**: Tracks recent pause durations, sets threshold to P75 × 1.2, auto-adjusts between 0.3s~2.0s
+- **Auto max speech** (`max_speech_mode` auto/fixed, default auto; recomputed at each utterance end or 8 s continuous mark): `_utterance_history` keeps whole-utterance lengths (onset to a real pause, forced splits included) and one continuous mark per 8 s of nonstop speech; with fewer than half continuous the limit is P75 x 1.2, else 4 s, clamped to 3-8 s and moved at most 0.5 s per update (dialogue ~6 s, livestream/fast talk 4 s, lecture 8 s)
 - **Backtrack split**: Max duration时回溯smoothed confidence history找最低谷切分，remainder保留到下一段
 - **Speech density filter**: `_flush_segment()` discards segments where <25% of chunks are above confidence threshold
 - **Short segment merge**: Segments below `min_speech_duration` are NOT discarded — VAD does a soft-reset (`_is_speaking=False`) but keeps the buffer, which naturally merges with the next speech onset
