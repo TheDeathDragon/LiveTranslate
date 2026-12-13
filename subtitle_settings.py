@@ -718,6 +718,10 @@ class SubtitleSettingsWidget(QWidget):
             data["window_y"] = self._y.value()
         return data
 
+    def flush_pending(self):
+        if self._debounce_timer.isActive():
+            self._emit_settings()
+
     def _emit_settings(self):
         self._debounce_timer.stop()
         self._settings.update(self._collect())

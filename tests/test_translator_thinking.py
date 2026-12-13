@@ -445,3 +445,4 @@ def test_empty_api_key_still_builds_a_client():
 
     client = make_openai_client("http://127.0.0.1:9/v1", "", "none")
     assert client.api_key == "none"
+    client.close()

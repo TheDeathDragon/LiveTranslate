@@ -13,7 +13,7 @@ psutil>=5.9.0
 PyAudioWPatch>=0.2.12
 
 # ASR engines
-faster-whisper>=1.0.0
+faster-whisper>=1.1.0
 # Torch-free ASR. The PyPI wheel is CPU. CUDA and DirectML are used only when that build is installed.
 sherpa-onnx==2.0.3
 onnxruntime==1.32.0

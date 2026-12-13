@@ -17,6 +17,8 @@ uv pip install --no-deps -r requirements-ui.txt
 
 Tests: `QT_QPA_PLATFORM=offscreen python -m pytest -q tests`. Lint: `python -m ruff check --select F,E,W --ignore E501,E402 *.py tests/*.py`. E402 is intentionally ignored because `main.py` requires torch before PySide6.
 
+CI: `.github/workflows/ci.yml` (push to main, pull requests) runs that lint, pytest and `tests/ui_sweep.py` on windows-latest with the torch-free set (`requirements-min.txt` + `--no-deps requirements-ui.txt`), so tests must not need network, downloaded models, `user_settings.json`, audio devices, a GPU or torch.
+
 Releases: push a `vX.Y.Z` tag; `.github/workflows/release.yml` runs `packaging/build_velopack.ps1` and uploads the Velopack installer, portable zip and update feed to GitHub Releases (see `packaging/README.md`).
 
 ## Architecture
@@ -72,7 +74,7 @@ main.py (LiveTranslateApp)
 ### Configuration
 
 - `config.yaml` - Base configuration (audio, ASR, translation defaults)
-- `user_settings.json` - Runtime settings persisted by control panel (models, VAD params, ASR engine choice, optional `cache_path`). Takes priority over config.yaml on load.
+- `user_settings.json` - Runtime settings persisted by control panel (models, VAD params, ASR engine choice). Takes priority over config.yaml on load.
 
 ### Model Config
 
@@ -119,10 +121,10 @@ Standalone transparent window for OBS capture, separate from the main overlay:
 
 `ControlPanel(FluentWindow)` with pages General (languages + model cards), Recognition (engine rows shown per engine, audio, VAD, timing, incremental ASR), Translation (prompt preset, custom prompt persisted as `custom_prompt`, timeout, subtitle stability), Appearance (app theme, accent, overlay scheme/mode/opacity/radius/fonts, custom colors only for the custom scheme), Subtitle window (embeds `SubtitleSettingsWidget`), Tools (benchmark), System (UI language, hub, transcript, model storage list, changelog).
 
-- Public API used by `main.py`/tray: `set_asr_language`, `set_target_language`, `set_active_model(index, emit=True)`, `set_asr_engine(engine, funasr_model=None)`, `update_settings(dict)`, `update_subtitle_settings`, `get_settings`, `get_active_model`. Do not poke private widgets from outside.
+- Public API used by `main.py`/tray: `set_asr_language`, `set_target_language`, `set_active_model(index, emit=True)`, `set_asr_engine(engine, funasr_model=None)`, `update_settings(dict)`, `update_subtitle_settings`, `get_settings`, `get_active_model`. Do not poke private widgets from outside. `quit_requested(after)` asks main's `on_quit` to shut down normally (stop pipeline, ASR worker, llama-server, OBS server, release the instance) and then call `after()`; update handover, Uninstall and "Delete all models & exit" use it.
 - Audio devices are enumerated the first time the Recognition page opens (`_load_devices`); until then the combos hold only the saved device. `main.py` shows the overlay (with saved style/languages/models) before building the panel.
-- Auto-save: every control calls `_auto_save()` (300ms debounce) -> `_apply_settings()` -> `settings_changed`; `_loading` guards programmatic updates. Prompt text uses a 600ms debounce. Floats are `round(..., 2)` on save.
-- `cache_path` default `./models/`, applied in `main.py` before `import torch` via `model_manager.apply_cache_env()`.
+- Auto-save: every control calls `_auto_save()` (300ms debounce) -> `_apply_settings()` -> `settings_changed`; `_loading` guards programmatic updates. Prompt text uses a 600ms debounce. Floats are `round(..., 2)` on save. `on_quit` first calls `overlay.flush_pending()` (pending position save) and `panel.flush_pending()` (subtitle, prompt and auto-save debounces, saved with the panel's signals blocked).
+- Model storage is fixed at `paths.models_dir()` (`./models/` in a checkout, `<root>/data/models` when installed); `model_manager.apply_cache_env()` points ModelScope/HF/Torch caches there at `main.py` import, before `import torch`.
 
 ### Overlay UI (subtitle_overlay.py)
 
@@ -147,7 +149,7 @@ Custom-painted frameless window (rounded background painted in `paintEvent` from
 - Default engine is `sherpa` (SenseVoice int8, ~228 MB, CPU). `requirements-min.txt` is the torch-free set used for packaging; `torch` is imported in `main.py` only if present, and torch-only engines (`funasr`, `anime-whisper`) are hidden when it is missing.
 - Silero VAD uses ONNX (`models/vad/silero_vad.onnx`, pinned to v6.2.1 by size/sha256 so scores equal the torch package; copied from the installed `silero_vad` package when available), else torch, else energy mode.
 - `migrate_to_sherpa()` runs once (`asr_migration` flag): FunASR SenseVoice users move to sherpa (same model); other engines are untouched. The overlay shows a one-time notice.
-- Whisper on demand (`asr_runtime.py`): faster-whisper needs no torch, only CTranslate2 + tokenizers. Selecting Whisper without it opens `_WhisperRuntimeDialog`, which detects NVIDIA GPUs through `nvcuda.dll` (`detect_nvidia`, cached) and `recommend()`s CUDA (driver >= 12.0, compute capability >= 5.0; model by VRAM: >= 6 GB large-v3, >= 3 GB medium, else small) or CPU (small). `install()` downloads pinned PyPI wheels (Tsinghua/Aliyun mirrors first when hub is `ms`, sha256-verified via `local_mt.download`) into `<MODELS_DIR>/runtime/` (`whisper/` packages, `cuda/bin/` cuBLAS 12.8 + cuDNN 9.10 DLLs, ~1.7 GB on disk) and records versions in `manifest.json`; bumping a pack `version` forces a reinstall. `activate()` (main at import, worker in `_load_engine`) appends `whisper/` to `sys.path` and adds `cuda/bin` to the DLL dirs and PATH. `ASREngine` stubs `av` (only used to decode files) and falls back to a supported compute type. Packs show in the storage list (kind `runtime`).
+- Whisper on demand (`asr_runtime.py`): faster-whisper needs no torch, only CTranslate2 + tokenizers. Selecting Whisper without it opens `_WhisperRuntimeDialog`, which detects NVIDIA GPUs through `nvcuda.dll` (`detect_nvidia`, cached) and `recommend()`s CUDA (driver >= 12.0, compute capability >= 5.0; model by VRAM: >= 6 GB large-v3-turbo, >= 3 GB medium, else small) or CPU (small). `install()` downloads pinned PyPI wheels (Tsinghua/Aliyun mirrors first when hub is `ms`, sha256-verified via `local_mt.download`) into `<MODELS_DIR>/runtime/` (`whisper/` packages, `cuda/bin/` cuBLAS 12.8 + cuDNN 9.10 DLLs, ~1.7 GB on disk) and records versions in `manifest.json`; bumping a pack `version` forces a reinstall. `activate()` (main at import, worker in `_load_engine`) appends `whisper/` to `sys.path` and adds `cuda/bin` to the DLL dirs and PATH. `ASREngine` stubs `av` (only used to decode files) and falls back to a supported compute type. Packs show in the storage list (kind `runtime`).
 - `ASRClient` spawns the worker with `sys.modules["__main__"]` temporarily set to `asr_worker`, so the child does not re-import `main.py` (torch + Qt). Worker RSS for sherpa is ~340 MB.
 
 ### LocalAgreement (incremental ASR)
@@ -164,7 +166,7 @@ No fonts are bundled or downloaded; the app uses system fonts. `ui_font` setting
 
 ### Updates (updater.py)
 
-`main.py` calls `updater.bootstrap()` (freeze_support + Velopack hook) before `main()`. System page "Check for updates" runs `check_for_update()` in a thread; returns None in dev checkouts. Packaging lives in `packaging/` (PyInstaller onedir + `build_velopack.ps1`). The exe is windowed (`console=False`; logging skips the console handler when `sys.stdout` is None and the ASR worker logs to `logs/asr_worker.log`). The build renders `.tmp/icon/app.ico` + `splash.png` via `packaging/make_icon.py` and passes them plus `changelog.release_notes()` (latest zh and en sections with `<!-- lang:xx -->` markers) to `vpk pack`. The update dialog shows `notes_for_lang()` of the release notes; after an update `main.py` shows the newest changelog section once (`last_version` setting vs `paths.app_version()` from `release-id.txt`). In an installed build the System page shows "Uninstall", which runs `<root>/Update.exe uninstall` (removes program, data dir and registry key) and quits.
+`main.py` calls `updater.bootstrap()` (freeze_support + Velopack hook) before `main()`. System page "Check for updates" runs `check_for_update()` in a thread; returns None in dev checkouts. "Update now" runs `download_update()` in a thread, then `apply_update()` after the normal quit; its 2 s exit timer is cancelled if the handover raises. Packaging lives in `packaging/` (PyInstaller onedir + `build_velopack.ps1`). The exe is windowed (`console=False`; logging skips the console handler when `sys.stdout` is None and the ASR worker logs to `logs/asr_worker.log`). The build renders `.tmp/icon/app.ico` + `splash.png` via `packaging/make_icon.py` and passes them plus `changelog.release_notes()` (latest zh and en sections with `<!-- lang:xx -->` markers) to `vpk pack`. The update dialog shows `notes_for_lang()` of the release notes; after an update `main.py` shows the newest changelog section once (`last_version` setting vs `paths.app_version()` from `release-id.txt`). In an installed build the System page shows "Uninstall", which runs `<root>/Update.exe uninstall` (removes program, data dir and registry key) and quits.
 
 ### Subtitle Stability (issue #54)
 
@@ -172,7 +174,7 @@ No fonts are bundled or downloaded; the app uses system fonts. `ui_font` setting
 
 ### Startup Flow
 
-1. `main.py` reads `user_settings.json` and calls `apply_cache_env()` before `import torch`
+1. `main.py` calls `apply_cache_env()` at import, before `import torch`, then reads `user_settings.json`
 2. First launch (no `user_settings.json`) → `SetupWizardDialog`: choose hub (proxy folded) + download Silero+SenseVoice → `TranslationSetupDialog`: online API (ModelEditDialog with `DEEPSEEK_PRESET`), local model (`panel.install_local_model()` after the panel exists), or later
 3. Non-first launch but models missing → `ModelDownloadDialog`: auto-download missing models
 4. All models ready → create main UI (overlay, panel, pipeline)
@@ -203,7 +205,7 @@ Continuous speech is processed incrementally to reduce latency (enabled by `incr
 
 ### Key Patterns
 
-- Single instance: `single_instance.SingleInstance` holds a `QLockFile` (`.instance.lock` in the data dir, stale when its PID is gone) and a `QLocalServer`; a second launch pings the first (which shows its overlay) and exits. The lock is released after `stop()` on quit
+- Single instance: `single_instance.SingleInstance` holds a `QLockFile` (`.instance.lock` in the data dir, stale when its PID is gone) and a `QLocalServer`; a second launch pings the first (which shows its overlay) and exits. `on_quit` closes the server first and releases the lock after `stop()`, so a launch during shutdown gets no answer and waits up to 15 s for the lock, then starts
 - `torch` must be imported before PySide6 to avoid DLL conflicts on Windows (PyTorch 2.9.0+ bug, see `main.py` and [pytorch#166628](https://github.com/pytorch/pytorch/issues/166628))
 - Cache env vars set at module level in `main.py` before `import torch` to ensure `TORCH_HOME` is respected
 - Deferred initialization: ASR model loading and settings application happen via `QTimer.singleShot(100)` after UI is shown to prevent startup freeze

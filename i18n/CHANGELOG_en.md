@@ -7,7 +7,7 @@
 - sherpa-onnx SenseVoice is the default speech engine: no PyTorch, smaller, faster to start, CPU only; FunASR SenseVoice users are migrated automatically
 - Steadier live subtitles: incremental recognition uses LocalAgreement, so only text two passes agree on is shown and translated; finished sentences are no longer split at commas
 - Current API shapes: DeepSeek retired deepseek-chat and deepseek-reasoner, so saved entries move to deepseek-flash with thinking off; OpenAI GPT-5 models get reasoning turned off and use max_completion_tokens
-- Whisper on demand: Whisper works in the installer without PyTorch; the first time you pick it, LiveTranslate checks your GPU, downloads the CUDA build on NVIDIA GPUs (CPU build otherwise) and suggests a model that fits your VRAM
+- Whisper on demand: Whisper works in the installer without PyTorch; the first time you pick it, LiveTranslate checks your GPU, downloads the CUDA build on NVIDIA GPUs (CPU build otherwise) and suggests a model that fits your VRAM; Whisper large-v3-turbo is available and suggested for GPUs with 6 GB or more
 - Local translation models: one click downloads llama.cpp and a translation model for free offline translation without an API key; choose Tencent Hy-MT3 1.8B (default) or 7B, HY-MT1.5, GalTransl, or Sakura 14B v2.0 (Japanese to Chinese only, non-commercial license)
 - OBS browser source: add a browser source in OBS to show live subtitles styled like the subtitle window
 - Stable subtitle mode (#54): show only complete final translations without live partial updates

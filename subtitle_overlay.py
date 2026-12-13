@@ -747,6 +747,11 @@ class SubtitleOverlay(QWidget):
         super().moveEvent(event)
         self._schedule_pos_save()
 
+    def flush_pending(self):
+        if self._pos_save_timer.isActive():
+            self._pos_save_timer.stop()
+            self.position_changed.emit()
+
     def _schedule_pos_save(self):
         if not self.isVisible():
             return

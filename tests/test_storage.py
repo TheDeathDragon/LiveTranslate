@@ -76,3 +76,28 @@ def test_local_llm_listed_and_active(models):
     assert not any(e["in_use"] for e in llm.values())
     mm.delete_storage_entry(llm["other"])
     assert not (models / "llm" / "gguf" / "other").exists()
+
+
+def test_whisper_turbo_uses_its_own_repo(models, monkeypatch):
+    assert "large-v3-turbo" in mm._WHISPER_SIZES
+    repo = mm.whisper_repo("large-v3-turbo")
+    assert repo == "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+    assert mm.whisper_repo("medium") == "Systran/faster-whisper-medium"
+    assert not mm.is_asr_cached("whisper", "large-v3-turbo", "hf")
+
+    snap = models / "huggingface" / "hub" / ("models--" + repo.replace("/", "--")) / "snapshots" / "r1"
+    _touch(snap / "model.bin", 900_000_000 // 1000)
+    _touch(snap / "config.json")
+    assert not mm.is_asr_cached("whisper", "large-v3-turbo", "hf")
+    monkeypatch.setitem(mm._MODEL_SIZE_BYTES, "whisper-large-v3-turbo", 1000)
+    assert mm.is_asr_cached("whisper", "large-v3-turbo", "hf")
+    assert mm.list_local_faster_whisper_models() == []
+    (entry,) = [e for e in mm.scan_storage({"asr_engine": "whisper", "whisper_model_size": "large-v3-turbo"})
+                if e["key"] == ("whisper", "large-v3-turbo")]
+    assert entry["in_use"] and entry["path"] == snap.parent.parent
+
+    calls = []
+    monkeypatch.setattr(mm, "hf_snapshot", lambda repo_id, **kw: calls.append(repo_id))
+    monkeypatch.setattr(mm, "ensure_download_truststore", lambda: None)
+    mm._download_asr("whisper", "large-v3-turbo", "hf", "none")
+    assert calls == [repo]

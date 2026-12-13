@@ -191,7 +191,7 @@ def recommend(info=_UNSET) -> dict:
     if info and info["driver"] >= MIN_DRIVER and gpus:
         gpu = max(gpus, key=lambda g: g["memory"])
         gb = gpu["memory"] / 1024 ** 3
-        model = "large-v3" if gb >= 6 else "medium" if gb >= 3 else "small"
+        model = "large-v3-turbo" if gb >= 6 else "medium" if gb >= 3 else "small"
         return {"variant": "cuda", "gpu": gpu, "device": f"cuda:{gpu['index']} ({gpu['name']})", "model": model}
     reason = "no_gpu"
     if info and info["gpus"] and info["driver"] < MIN_DRIVER:

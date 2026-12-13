@@ -13,7 +13,7 @@ asr:
   asr_engine: "sherpa"
   # sherpa-onnx model: sensevoice-int8, paraformer-zh-int8
   sherpa_model: "sensevoice-int8"
-  # Model size: tiny, base, small, medium, large-v3
+  # Model size: tiny, base, small, medium, large-v3, large-v3-turbo
   model_size: "medium"
   # FunASR model: sensevoice-small, funasr-nano-2512, funasr-mlt-nano-2512
   funasr_model: "sensevoice-small"

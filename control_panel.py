@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     Action,
     BodyLabel,
@@ -63,7 +63,7 @@ from model_manager import (
 from i18n import LANGUAGES, get_lang, t
 from paths import app_version, settings_path, transcripts_dir, uninstaller
 from subtitle_settings import SubtitleSettingsWidget
-from ui_kit import Page, Row, SwatchRow, combo, muted, switch
+from ui_kit import Page, Row, SwatchRow, combo, message, muted, switch
 
 log = logging.getLogger("LiveTranslate.Panel")
 
@@ -372,10 +372,12 @@ class ControlPanel(FluentWindow):
     asr_language_changed = Signal(str)
     target_language_changed = Signal(str)
     reset_positions = Signal()
+    quit_requested = Signal(object)
     _bench_result = Signal(str)
     _cache_result = Signal(list)
     _anki_result = Signal(dict)
     _update_result = Signal(object)
+    _update_downloaded = Signal(object)
 
     def __init__(self, config, saved_settings=None):
         super().__init__()
@@ -396,6 +398,7 @@ class ControlPanel(FluentWindow):
         self._cache_result.connect(self._on_cache_result)
         self._anki_result.connect(self._on_anki_result)
         self._update_result.connect(self._on_update_result)
+        self._update_downloaded.connect(self._on_update_downloaded)
 
         self._pages = [
             (self._build_general(), FIF.HOME, t("nav_general"), NavigationItemPosition.TOP),
@@ -683,7 +686,7 @@ class ControlPanel(FluentWindow):
         p.section(t("sec_segment"))
         self._vad_mode = combo(
             [("silero", t("vad_silero")), ("energy", t("vad_energy")), ("disabled", t("vad_disabled"))],
-            s.get("vad_mode", "energy"),
+            s.get("vad_mode", "silero"),
         )
         self._vad_mode.currentIndexChanged.connect(self._on_vad_mode_changed)
         p.add(Row(t("row_vad_mode"), None, self._vad_mode))
@@ -1540,11 +1543,26 @@ class ControlPanel(FluentWindow):
 
         def run():
             try:
-                updater.download_and_apply(r)
+                if updater.download_update(r):
+                    self._update_downloaded.emit(r)
+                else:
+                    self._update_result.emit(None)
             except Exception as e:
                 self._update_result.emit(e)
 
         threading.Thread(target=run, daemon=True).start()
+
+    def _on_update_downloaded(self, info):
+        def apply():
+            import updater
+
+            try:
+                updater.apply_update(info)
+            except Exception as e:
+                log.error(f"Update handover failed: {e}")
+                message(None, "LiveTranslate", t("update_failed").format(error=e))
+
+        self.quit_requested.emit(apply)
 
     def _show_changelog(self):
         from dialogs import show_changelog
@@ -1561,15 +1579,18 @@ class ControlPanel(FluentWindow):
         if not box.exec():
             return
         exe = uninstaller()
-        try:
-            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-            subprocess.Popen([str(exe), "uninstall"], cwd=str(exe.parent.parent), creationflags=flags, close_fds=True)
-        except Exception as e:
-            log.error(f"Uninstall failed to start: {e}")
-            self._about_row.set_desc(t("uninstall_failed").format(error=e))
-            return
-        log.info("Uninstaller started, quitting")
-        QApplication.instance().quit()
+
+        def run():
+            try:
+                flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                subprocess.Popen([str(exe), "uninstall"], cwd=str(exe.parent.parent), creationflags=flags, close_fds=True)
+            except Exception as e:
+                log.error(f"Uninstall failed to start: {e}")
+                message(None, "LiveTranslate", t("uninstall_failed").format(error=e))
+                return
+            log.info("Uninstaller started")
+
+        self.quit_requested.emit(run)
 
     def install_local_model(self):
         self.show()
@@ -1665,12 +1686,34 @@ class ControlPanel(FluentWindow):
         )
         if not box.exec():
             return
-        for e in self._cache_entries:
-            try:
-                delete_storage_entry(e)
-            except Exception as ex:
-                log.error(f"Failed to delete {e['path']}: {ex}")
-        QApplication.instance().quit()
+        entries = list(self._cache_entries)
+
+        def run():
+            for e in entries:
+                try:
+                    delete_storage_entry(e)
+                except Exception as ex:
+                    log.error(f"Failed to delete {e['path']}: {ex}")
+
+        self.quit_requested.emit(run)
+
+    def flush_pending(self):
+        """Save debounced edits now (on quit) without re-applying them to the app."""
+        self._subtitle_widget.flush_pending()
+        prompt = self._prompt_debounce.isActive()
+        save = self._save_timer.isActive()
+        if not (prompt or save):
+            return
+        self._prompt_debounce.stop()
+        self._save_timer.stop()
+        blocked = self.blockSignals(True)
+        try:
+            if prompt:
+                self._apply_prompt()
+            if save:
+                self._do_auto_save()
+        finally:
+            self.blockSignals(blocked)
 
     def _auto_save(self, *_):
         if not self._loading:

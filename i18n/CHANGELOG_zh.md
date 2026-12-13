@@ -7,7 +7,7 @@
 - 默认语音识别改为 sherpa-onnx SenseVoice: 不再依赖 PyTorch, 体积更小、启动更快、只用 CPU; 原 FunASR SenseVoice 用户自动迁移
 - 实时字幕更稳定: 增量识别采用 LocalAgreement, 前后两次识别一致的部分才上屏翻译, 减少反复改字; 说完的整句不再按逗号拆开翻译
 - 适配新版 API: DeepSeek 已停用 deepseek-chat / deepseek-reasoner, 旧配置自动改为 deepseek-flash 并关闭思考; OpenAI GPT-5 系列自动关闭推理, 改用 max_completion_tokens
-- Whisper 引擎按需下载: 安装包不含 PyTorch 也能用 Whisper; 首次选择时自动检测显卡, NVIDIA 显卡优先下载 CUDA 加速版并推荐适合显存的模型, 否则下载 CPU 版
+- Whisper 引擎按需下载: 安装包不含 PyTorch 也能用 Whisper; 首次选择时自动检测显卡, NVIDIA 显卡优先下载 CUDA 加速版并推荐适合显存的模型, 否则下载 CPU 版; 新增 Whisper large-v3-turbo, 6 GB 以上显存默认推荐
 - 本地翻译模型: 一键下载 llama.cpp 和翻译模型, 免费离线翻译, 无需 API 密钥; 可选腾讯混元 Hy-MT3 1.8B (默认) / 7B、HY-MT1.5、GalTransl 和 Sakura 14B v2.0 (仅日译中, 非商用许可)
 - OBS 浏览器源: 在 OBS 添加浏览器源即可显示实时字幕, 样式跟随字幕窗口设置
 - 稳定字幕模式 (#54): 只显示完整的最终译文, 不显示逐字刷新

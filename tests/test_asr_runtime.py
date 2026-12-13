@@ -89,7 +89,7 @@ def _gpu(memory_gb, cc=(8, 9)):
 
 
 @pytest.mark.parametrize("info, variant, model, reason", [
-    ({"driver": 12080, "gpus": [_gpu(12)]}, "cuda", "large-v3", None),
+    ({"driver": 12080, "gpus": [_gpu(12)]}, "cuda", "large-v3-turbo", None),
     ({"driver": 12080, "gpus": [_gpu(4)]}, "cuda", "medium", None),
     ({"driver": 12080, "gpus": [_gpu(2)]}, "cuda", "small", None),
     ({"driver": 11080, "gpus": [_gpu(12)]}, "cpu", "small", "old_driver"),

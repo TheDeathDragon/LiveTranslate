@@ -8,6 +8,7 @@ Windows 实时音频翻译。LiveTranslate 捕获系统声音（可选混入麦�
 
 ![Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078d4)
 ![License](https://img.shields.io/badge/License-MIT-green)
+[![CI](https://github.com/TheDeathDragon/LiveTranslate/actions/workflows/ci.yml/badge.svg)](https://github.com/TheDeathDragon/LiveTranslate/actions/workflows/ci.yml)
 
 ![LiveTranslate](screenshot/zh.png)
 

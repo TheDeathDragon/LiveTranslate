@@ -268,12 +268,19 @@ _MODEL_SIZE_BYTES = {
     "whisper-small": 488_000_000,
     "whisper-medium": 1_530_000_000,
     "whisper-large-v3": 3_100_000_000,
+    "whisper-large-v3-turbo": 1_620_000_000,
     "anime-whisper": 3_100_000_000,
     "sherpa-sensevoice-int8": 239_000_000,
     "sherpa-paraformer-zh-int8": 80_000_000,
 }
 
-_WHISPER_SIZES = ["tiny", "base", "small", "medium", "large-v3"]
+_WHISPER_SIZES = ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"]
+_WHISPER_REPOS = {"large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo"}
+
+
+def whisper_repo(size: str) -> str:
+    """HF repo id faster-whisper resolves a built-in size to."""
+    return _WHISPER_REPOS.get(size, f"Systran/faster-whisper-{size}")
 
 _CACHE_MODELS = [
     ("SenseVoice Small", "funasr", "sensevoice-small"),
@@ -386,7 +393,7 @@ def resolve_custom_whisper_model(value) -> str | None:
 
 def _is_builtin_whisper_cache(path: Path) -> bool:
     parts = set(path.parts)
-    return any(f"models--Systran--faster-whisper-{s}" in parts for s in _WHISPER_SIZES)
+    return any("models--" + whisper_repo(s).replace("/", "--") in parts for s in _WHISPER_SIZES)
 
 
 def _hf_snapshot_name(path: Path) -> str | None:
@@ -619,9 +626,7 @@ def is_asr_cached(engine_type, model_size="medium", hub="ms") -> bool:
         min_bytes = int(
             _MODEL_SIZE_BYTES.get(f"whisper-{model_size}", 50_000_000) * 0.5
         )
-        return _hf_repo_complete(
-            "Systran", f"faster-whisper-{model_size}", min_bytes=min_bytes
-        )
+        return _hf_repo_complete(*whisper_repo(model_size).split("/"), min_bytes=min_bytes)
     return True
 
 
@@ -1145,7 +1150,7 @@ def _download_asr(engine, model_size, hub, proxy):
         elif engine == "whisper":
             if model_size not in _WHISPER_SIZES:
                 raise ValueError(f"Invalid local faster-whisper model: {model_size}")
-            model_id = f"Systran/faster-whisper-{model_size}"
+            model_id = whisper_repo(model_size)
             log.info(f"Downloading {model_id} from HuggingFace...")
             hf_snapshot(model_id, cache_dir=hf_cache)
     log.info(f"ASR model downloaded: {engine}")
@@ -1252,7 +1257,7 @@ def scan_storage(settings: dict | None = None) -> list[dict]:
             })
 
     for size in _WHISPER_SIZES:
-        hf_path = hf_base / f"models--Systran--faster-whisper-{size}"
+        hf_path = hf_base / ("models--" + whisper_repo(size).replace("/", "--"))
         if hf_path.exists() and is_asr_cached("whisper", size, "hf"):
             entries.append({
                 "name": f"Whisper {size}", "path": hf_path, "kind": "asr", "key": ("whisper", size),

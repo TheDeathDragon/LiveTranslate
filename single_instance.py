@@ -23,12 +23,12 @@ class SingleInstance(QObject):
         self._lock.setStaleLockTime(0)
         self._server = None
 
-    def acquire(self, wait_ms: int = 5000) -> bool:
+    def acquire(self, wait_ms: int = 15000) -> bool:
         """True if this process is the primary instance; False after waking the running one."""
         if not self._lock.tryLock(0):
             if self._notify():
                 return False
-            # The owner may be exiting, e.g. while Velopack restarts the app after an update.
+            # The owner is exiting (quit or a Velopack restart) and has stopped listening.
             if not self._lock.tryLock(wait_ms):
                 return False
         self._listen()
@@ -58,8 +58,12 @@ class SingleInstance(QObject):
             conn.disconnectFromServer()
             self.activated.emit()
 
-    def release(self):
+    def stop_listening(self):
+        """Keep the lock but stop answering, so a new launch waits for this one to exit."""
         if self._server is not None:
             self._server.close()
             self._server = None
+
+    def release(self):
+        self.stop_listening()
         self._lock.unlock()

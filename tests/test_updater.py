@@ -1,4 +1,6 @@
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -173,7 +175,7 @@ def test_download_and_apply_uses_the_same_channel(monkeypatch):
             calls.append(("apply", raw))
 
     monkeypatch.setattr(updater, "_open_manager", lambda channel: Manager() if channel == "stable" else None)
-    monkeypatch.setattr(updater, "_release_process_for_updater", lambda: calls.append("release"))
+    monkeypatch.setattr(updater, "_release_process_for_updater", lambda: calls.append("release") or threading.Event())
     monkeypatch.setattr(updater, "_exit_process", lambda: calls.append("exit"))
     info = updater.UpdateInfo("9.9.9", "stable", raw=object())
     assert updater.download_and_apply(info, progress=lambda pct: None) is True
@@ -182,6 +184,36 @@ def test_download_and_apply_uses_the_same_channel(monkeypatch):
     assert calls[1] == "release"
     assert calls[2] == ("apply", info.raw)
     assert calls[3] == "exit"
+
+
+def test_failed_handover_cancels_the_exit_timer(monkeypatch):
+    exits = []
+
+    class Manager:
+        def apply_updates_and_restart(self, raw):
+            raise OSError("Update.exe is missing")
+
+    monkeypatch.setattr(updater, "_open_manager", lambda channel: Manager())
+    monkeypatch.setattr(updater, "_exit_process", lambda: exits.append(True))
+    monkeypatch.setattr(updater, "_EXIT_DELAY", 0.1)
+    with pytest.raises(OSError, match="missing"):
+        updater.apply_update(updater.UpdateInfo("9.9.9", "stable", raw=object()))
+    time.sleep(0.4)
+    assert exits == []
+
+
+def test_exit_timer_fires_when_not_cancelled(monkeypatch):
+    fired = threading.Event()
+    monkeypatch.setattr(updater, "_exit_process", fired.set)
+    monkeypatch.setattr(updater, "_EXIT_DELAY", 0.1)
+    updater._release_process_for_updater()
+    assert fired.wait(5)
+
+
+def test_download_update_skips_without_release(monkeypatch):
+    monkeypatch.setattr(updater, "_open_manager", lambda channel: None)
+    assert updater.download_update(None) is False
+    assert updater.download_update(updater.UpdateInfo("1.0.0", "stable", raw=object())) is False
 
 
 def test_open_manager_returns_none_for_dev_install(monkeypatch):

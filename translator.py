@@ -1,7 +1,9 @@
+import contextlib
 import copy
 import json
 import logging
 import re
+import threading
 import time
 
 import httpx
@@ -116,6 +118,46 @@ def make_openai_client(
     else:
         kwargs["http_client"] = httpx.Client(proxy=proxy)
     return OpenAI(**kwargs)
+
+
+def _close_client(client):
+    try:
+        client.close()
+    except Exception as e:
+        log.debug(f"Translator client close failed: {e}")
+
+
+class _ClientUsers:
+    """In-flight call count for a client shared by a translator and its clones."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._active = 0
+        self._retired = False
+        self._closed = False
+
+    def enter(self) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            self._active += 1
+            return True
+
+    def leave(self) -> bool:
+        with self._lock:
+            self._active -= 1
+            return self._due()
+
+    def retire(self) -> bool:
+        with self._lock:
+            self._retired = True
+            return self._due()
+
+    def _due(self) -> bool:
+        if self._retired and not self._active and not self._closed:
+            self._closed = True
+            return True
+        return False
 
 
 class RepetitionError(Exception):
@@ -302,6 +344,8 @@ class Translator:
         thinking_style=None,
     ):
         self._client = make_openai_client(api_base, api_key, proxy, timeout=timeout)
+        self._client_args = (api_base, api_key, proxy)
+        self._users = _ClientUsers()
         self._api_base = api_base or ""
         self._no_system_role = no_system_role
         if thinking_style is None:
@@ -349,6 +393,27 @@ class Translator:
     def set_timeout(self, timeout: int):
         self._timeout = timeout
         self._client = self._client.copy(timeout=timeout)
+
+    def close(self):
+        """Close the HTTP client once in-flight calls, clones' included, finish."""
+        if self._users.retire():
+            _close_client(self._client)
+
+    @contextlib.contextmanager
+    def _call_client(self):
+        if not self._users.enter():
+            # called after close() already ran: use a one-off client
+            client = make_openai_client(*self._client_args, timeout=self._timeout)
+            try:
+                yield client
+            finally:
+                _close_client(client)
+            return
+        try:
+            yield self._client
+        finally:
+            if self._users.leave():
+                _close_client(self._client)
 
     def set_context_turns(self, n: int):
         self._context_turns = n
@@ -480,10 +545,11 @@ class Translator:
 
     def translate(self, text: str, source_language: str = "en"):
         system_prompt = self._build_system_prompt(source_language)
-        if self._streaming:
-            result = self._translate_streaming(system_prompt, text)
-        else:
-            result = self._translate_sync(system_prompt, text)
+        with self._call_client() as client:
+            if self._streaming:
+                result = self._translate_streaming(client, system_prompt, text)
+            else:
+                result = self._translate_sync(client, system_prompt, text)
         if self._check_repetition(result):
             raise RepetitionError(result)
         self._append_history(text, result)
@@ -494,16 +560,20 @@ class Translator:
 
         Non-streaming and json_response modes yield only the final result.
         """
+        with self._call_client() as client:
+            yield from self._iter_translation(client, text, source_language)
+
+    def _iter_translation(self, client, text, source_language):
         system_prompt = self._build_system_prompt(source_language)
         if not self._streaming:
-            result = self._translate_sync(system_prompt, text)
+            result = self._translate_sync(client, system_prompt, text)
             self._append_history(text, result)
             yield result
             return
 
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
-        stream = self._open_stream(system_prompt, text)
+        stream = self._open_stream(client, system_prompt, text)
 
         deadline = time.monotonic() + self._timeout
         chunks = []
@@ -564,9 +634,9 @@ class Translator:
                 return True
         return False
 
-    def _translate_sync(self, system_prompt, text):
+    def _translate_sync(self, client, system_prompt, text):
         kwargs = self._build_request_kwargs(system_prompt, text, stream=False)
-        resp = self._client.chat.completions.create(**kwargs)
+        resp = client.chat.completions.create(**kwargs)
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
         if resp.usage:
@@ -578,9 +648,9 @@ class Translator:
         self._warn_if_thinking_burned(result)
         return result
 
-    def _open_stream(self, system_prompt, text):
+    def _open_stream(self, client, system_prompt, text):
         kwargs = self._build_request_kwargs(system_prompt, text, stream=True)
-        create = self._client.chat.completions.create
+        create = client.chat.completions.create
         if not self._stream_usage:
             return create(**kwargs)
         try:
@@ -591,10 +661,10 @@ class Translator:
             log.info(f"Provider rejected stream_options, sending without it from now on: {exc}")
             return stream
 
-    def _translate_streaming(self, system_prompt, text):
+    def _translate_streaming(self, client, system_prompt, text):
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
-        stream = self._open_stream(system_prompt, text)
+        stream = self._open_stream(client, system_prompt, text)
 
         deadline = time.monotonic() + self._timeout
         chunks = []

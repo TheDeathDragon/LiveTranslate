@@ -581,6 +581,7 @@ class LiveTranslateApp:
         )
         panel = self._panel.get_settings() if self._panel else {}
         prompt = panel.get("system_prompt") or self._config["translation"].get("system_prompt")
+        old = self._translator
         self._translator = Translator.from_model(
             model_config,
             target_language=self._target_language,
@@ -590,6 +591,8 @@ class LiveTranslateApp:
             temperature=self._config["translation"]["temperature"],
             context_turns=self._config["translation"].get("context_window", 0),
         )
+        if old is not None:
+            old.close()
         self._input_price = model_config.get("input_price", 0)
         self._output_price = model_config.get("output_price", 0)
 
@@ -1243,7 +1246,8 @@ class LiveTranslateApp:
             tl_start = time.perf_counter()
             translated = None
             stable = self._stable_subtitles
-            for partial in self._translator.translate_iter(text, source_lang):
+            translator = self._translator
+            for partial in translator.translate_iter(text, source_lang):
                 translated = partial
                 if stable:
                     continue
@@ -1262,7 +1266,7 @@ class LiveTranslateApp:
                     })
             tl_ms = (time.perf_counter() - tl_start) * 1000
             self._translate_count += 1
-            pt, ct = self._translator.last_usage
+            pt, ct = translator.last_usage
             self._total_prompt_tokens += pt
             self._total_completion_tokens += ct
             log.info(f"Translate ({tl_ms:.0f}ms): {translated}")
@@ -1428,6 +1432,9 @@ class LiveTranslateApp:
             f"asr_calls={self._mem_asr_call_count} outputs={self._asr_count}"
         )
         self._shutdown_asr_worker()
+        self._model_gen += 1
+        self._active_local = None
+        self._local_server.stop()
         log.info("Pipeline stopped")
 
     def pause(self):
@@ -2624,7 +2631,16 @@ def main():
 
     quit_action = QAction(t("quit"))
 
-    def on_quit():
+    _quitting = [False]
+
+    def on_quit(after=None):
+        """Shut down; ``after`` runs once every child process has exited."""
+        if _quitting[0]:
+            return
+        _quitting[0] = True
+        instance.stop_listening()
+        overlay.flush_pending()
+        panel.flush_pending()
         # stop() can wait on ASR and in-flight translations; hide everything first
         for window in (overlay, subwin, panel, log_window):
             window.hide()
@@ -2632,9 +2648,15 @@ def main():
         app.processEvents()
         live_trans.stop()
         instance.release()
+        if after is not None:
+            try:
+                after()
+            except Exception:
+                log.exception("Post-quit action failed")
         app.quit()
 
-    quit_action.triggered.connect(on_quit)
+    quit_action.triggered.connect(lambda: on_quit())
+    panel.quit_requested.connect(on_quit)
     menu.addAction(quit_action)
 
     overlay.settings_requested.connect(on_toggle_panel)
@@ -2655,7 +2677,7 @@ def main():
     overlay.start_requested.connect(on_resume)
     overlay.stop_requested.connect(on_pause)
     overlay.hide_requested.connect(on_toggle_overlay)
-    overlay.quit_requested.connect(on_quit)
+    overlay.quit_requested.connect(lambda: on_quit())
 
     def _on_anki_requested(word, sentence, translation, ts):
         import anki

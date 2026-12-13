@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+      UV_LINK_MODE: copy
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          prune-cache: false
+          cache-dependency-glob: |
+            requirements-min.txt
+            requirements-ui.txt
+
+      - name: Install dependencies
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv -r requirements-min.txt
+          uv pip install --python .venv --no-deps -r requirements-ui.txt
+          uv pip install --python .venv "pytest>=9,<10" "ruff>=0.17,<0.18"
+
+      - name: Lint
+        run: .venv/Scripts/python.exe -m ruff check --select F,E,W --ignore E501,E402 *.py tests/*.py
+
+      - name: Tests
+        run: .venv/Scripts/python.exe -m pytest -q tests
+
+      - name: UI sweep
+        timeout-minutes: 10
+        run: .venv/Scripts/python.exe tests/ui_sweep.py

@@ -65,6 +65,7 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
     def _test_model(m):
         name = m["name"]
         lines = [f"Model: {name}", f"  {'─' * 50}"]
+        translator = None
         try:
             translator = Translator.from_model(
                 m, target_language=target_lang, system_prompt=prompt, timeout=timeout_s
@@ -122,6 +123,9 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
                 "std_total": 0,
                 "error": err_msg,
             }
+        finally:
+            if translator is not None:
+                translator.close()
 
     def _run_all():
         results = []

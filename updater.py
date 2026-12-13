@@ -4,7 +4,6 @@ import multiprocessing
 import os
 import sys
 import threading
-import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -14,6 +13,7 @@ _DEFAULT_CHANNEL = "stable"
 ProgressCallback = Callable[..., None]
 
 _bootstrapped = False
+_EXIT_DELAY = 2.0
 
 
 @dataclass
@@ -174,25 +174,51 @@ def _exit_process() -> None:
     os._exit(0)
 
 
-def _release_process_for_updater() -> None:
+def _release_process_for_updater() -> threading.Event:
     # Update.exe applies only after this pid exits. The restart call does not
     # return, and it does not end the process, so the two sides wait forever.
+    cancel = threading.Event()
+
     def _exit():
-        time.sleep(2)
-        _exit_process()
+        if not cancel.wait(_EXIT_DELAY):
+            _exit_process()
 
     threading.Thread(target=_exit, daemon=True).start()
+    return cancel
 
 
-def download_and_apply(info: UpdateInfo | None, progress: ProgressCallback | None = None) -> bool:
-    """Download ``info`` and restart into it. False when there is nothing to do."""
+def download_update(info: UpdateInfo | None, progress: ProgressCallback | None = None) -> bool:
+    """Download ``info`` into the packages folder. False when there is nothing to do."""
     if info is None or info.raw is None:
         return False
     manager = _open_manager(info.channel)
     if manager is None:
         return False
     manager.download_updates(info.raw, progress)
-    _release_process_for_updater()
-    manager.apply_updates_and_restart(info.raw)
+    return True
+
+
+def apply_update(info: UpdateInfo) -> None:
+    """Hand a downloaded ``info`` to Update.exe and end this process.
+
+    Stop child processes first: they can hold files Update.exe replaces.
+    Raises, and keeps the process alive, when the handover fails.
+    """
+    manager = _open_manager(info.channel)
+    if manager is None:
+        raise RuntimeError("not a Velopack install")
+    cancel = _release_process_for_updater()
+    try:
+        manager.apply_updates_and_restart(info.raw)
+    except BaseException:
+        cancel.set()
+        raise
     _exit_process()
+
+
+def download_and_apply(info: UpdateInfo | None, progress: ProgressCallback | None = None) -> bool:
+    """Download ``info`` and restart into it. False when there is nothing to do."""
+    if not download_update(info, progress):
+        return False
+    apply_update(info)
     return True

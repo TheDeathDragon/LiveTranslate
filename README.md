@@ -8,6 +8,7 @@ It works with anything that plays sound: videos, livestreams, games, voice chat.
 
 ![Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078d4)
 ![License](https://img.shields.io/badge/License-MIT-green)
+[![CI](https://github.com/TheDeathDragon/LiveTranslate/actions/workflows/ci.yml/badge.svg)](https://github.com/TheDeathDragon/LiveTranslate/actions/workflows/ci.yml)
 
 ![LiveTranslate](screenshot/en.png)
 
