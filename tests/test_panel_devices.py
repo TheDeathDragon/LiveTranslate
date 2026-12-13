@@ -80,3 +80,20 @@ def test_max_speech_defaults_to_auto_and_keeps_fixed(monkeypatch):
         finally:
             panel.deleteLater()
             QApplication.processEvents()
+
+
+def test_device_row_hidden_for_cpu_only_sherpa(monkeypatch):
+    for gpu in (False, True):
+        monkeypatch.setattr(control_panel.ControlPanel, "_sherpa_has_gpu", staticmethod(lambda gpu=gpu: gpu))
+        panel, _ = _panel(monkeypatch, {}, [], [])
+        try:
+            assert panel._row_device.isHidden() == (not gpu)
+        finally:
+            panel.deleteLater()
+            QApplication.processEvents()
+    panel, _ = _panel(monkeypatch, {"asr_engine": "remote-whisper", "remote_asr_url": "http://127.0.0.1:9"}, [], [])
+    try:
+        assert panel._row_device.isHidden()
+    finally:
+        panel.deleteLater()
+        QApplication.processEvents()

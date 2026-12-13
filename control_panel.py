@@ -668,7 +668,7 @@ class ControlPanel(FluentWindow):
         self._asr_device.setMinimumWidth(240)
         self._fill_asr_devices(s.get("asr_device", self._config["asr"].get("device", "cuda")))
         self._asr_device.currentIndexChanged.connect(self._auto_save)
-        p.add(Row(t("row_device"), None, self._asr_device))
+        self._row_device = p.add(Row(t("row_device"), None, self._asr_device))
 
         p.section(t("sec_audio"))
         self._devices_loaded = False
@@ -906,7 +906,17 @@ class ControlPanel(FluentWindow):
         self._whisper_cuda_btn.setVisible(e == "whisper" and self._whisper_cuda_missing())
         self._row_sv_pad.setVisible(e == "funasr" and funasr_supports_padding(self._selected_funasr_model()))
         self._row_remote.setVisible(e == "remote-whisper")
+        self._row_device.setVisible(e in ("whisper", "funasr", "anime-whisper") or (e == "sherpa" and self._sherpa_has_gpu()))
         self._update_whisper_size_label()
+
+    @staticmethod
+    def _sherpa_has_gpu() -> bool:
+        try:
+            from asr_sherpa import available_providers
+
+            return len(available_providers()) > 1
+        except Exception:
+            return False
 
     @staticmethod
     def _whisper_cuda_missing() -> bool:
