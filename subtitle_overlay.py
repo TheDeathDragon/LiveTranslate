@@ -8,7 +8,7 @@ from i18n import t, LANGUAGES
 from theme import crisp, fade_limit, migrate_style, overlay_tokens, ui_font
 import ui_kit
 from PySide6.QtCore import (
-    Property, QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, Signal, Slot,
+    Property, QPoint, QPropertyAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal, Slot,
 )
 from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPalette
 from PySide6.QtWidgets import (
@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QScrollArea,
-    QSizeGrip,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -558,6 +557,37 @@ class ChatMessage(QWidget):
         menu.exec(event.globalPos())
 
 
+def _size_limit(screen):
+    area = screen.availableGeometry()
+    return QSize(area.width() * 4 // 5, area.height() * 4 // 5)
+
+
+class _ResizeGrip(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedSize(14, 14)
+        self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        self._start_pos = None
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            window = self.window()
+            self._start_pos = e.globalPosition().toPoint()
+            self._start_size = window.size()
+            screen = QApplication.screenAt(window.pos()) or window.screen()
+            self._limit = _size_limit(screen).expandedTo(self._start_size)
+
+    def mouseMoveEvent(self, e):
+        if self._start_pos is not None and e.buttons() & Qt.MouseButton.LeftButton:
+            delta = e.globalPosition().toPoint() - self._start_pos
+            size = self._start_size + QSize(delta.x(), delta.y())
+            self.window()._set_overlay_size(size.boundedTo(self._limit))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._start_pos = None
+
+
 class _Header(QWidget):
     drag_finished = Signal()
 
@@ -571,7 +601,9 @@ class _Header(QWidget):
 
     def mouseMoveEvent(self, e):
         if self._drag_pos is not None and e.buttons() & Qt.MouseButton.LeftButton:
-            self.window().move(e.globalPosition().toPoint() - self._drag_pos)
+            cursor = e.globalPosition().toPoint()
+            if QApplication.screenAt(cursor) is not None:
+                self.window().move(cursor - self._drag_pos)
 
     def mouseReleaseEvent(self, e):
         if self._drag_pos is not None:
@@ -630,6 +662,8 @@ class SubtitleOverlay(QWidget):
         self._pos_save_timer.setSingleShot(True)
         self._pos_save_timer.setInterval(500)
         self._pos_save_timer.timeout.connect(self.position_changed.emit)
+        self._preferred_size = None
+        self._correcting_size = False
         self._last_saved_geo = None
         self._setup_ui()
 
@@ -707,9 +741,7 @@ class SubtitleOverlay(QWidget):
         self._monitor = MonitorBar()
         root.addWidget(self._monitor)
 
-        self._grip = QSizeGrip(self)
-        self._grip.setFixedSize(14, 14)
-        self._grip.setStyleSheet("background: transparent;")
+        self._grip = _ResizeGrip(self)
 
         self._ct_timer = QTimer(self)
         self._ct_timer.timeout.connect(self._check_click_through)
@@ -754,8 +786,55 @@ class SubtitleOverlay(QWidget):
         for dx, dy in ((0, 0), (-4, 0), (0, -4)):
             p.drawEllipse(QRectF(x0 + dx - 1, y0 + dy - 1, 2, 2))
 
+    def restore_geometry(self, x, y, width, height):
+        # Keep a window spanning displays if its header is still reachable.
+        screen = None
+        limit = QSize()
+        for candidate in QApplication.screens():
+            limit = limit.expandedTo(_size_limit(candidate))
+            bounds = candidate.availableGeometry()
+            if (type(x) is int and type(y) is int
+                    and bounds.left() <= x + 50 <= bounds.right()
+                    and bounds.top() <= y + 20 <= bounds.bottom()):
+                screen = candidate
+
+        if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
+            width, height = self.width(), self.height()
+        if screen is not None and width <= limit.width() and height <= limit.height():
+            self._set_overlay_size(QSize(width, height))
+            self.move(x, y)
+            return
+
+        target = screen or QApplication.primaryScreen()
+        area = target.availableGeometry()
+        limit = _size_limit(target)
+        self._set_overlay_size(QSize(min(width, limit.width()), min(height, limit.height())))
+        if screen is None:
+            x = area.right() - self.width() - 20
+            y = area.bottom() - self.height() - 60
+        self.move(
+            max(area.left(), min(x, area.right() - self.width() + 1)),
+            max(area.top(), min(y, area.bottom() - self.height() + 1)),
+        )
+
+    def _set_overlay_size(self, size):
+        self._preferred_size = size.expandedTo(self.minimumSize())
+        self.resize(self._preferred_size)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._preferred_size is None:
+            self._preferred_size = self.size()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        # Windows can rescale both dimensions during and after a mixed-DPI drag.
+        if not self._correcting_size and self._preferred_size is not None and self.size() != self._preferred_size:
+            self._correcting_size = True
+            try:
+                self.resize(self._preferred_size)
+            finally:
+                self._correcting_size = False
         self._grip.move(self.width() - self._grip.width(), self.height() - self._grip.height())
         self._grip.raise_()
         self._schedule_pos_save()
@@ -923,9 +1002,10 @@ class SubtitleOverlay(QWidget):
             target_h = self._height_before_compact or 420
         actual_h = self.frameGeometry().height()
         if abs(actual_h - target_h) < 10:
-            self.resize(self.width(), target_h)
+            self._set_overlay_size(QSize(self.width(), target_h))
             return
-        anim = QPropertyAnimation(self, b"size")
+        anim = QVariantAnimation()
+        anim.valueChanged.connect(self._set_overlay_size)
         anim.setDuration(180)
         anim.setStartValue(QSize(self.width(), actual_h))
         anim.setEndValue(QSize(self.width(), target_h))
