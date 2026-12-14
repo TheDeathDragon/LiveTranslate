@@ -10,7 +10,11 @@ import httpx
 import openai
 from openai import OpenAI
 
+import paths
+
 log = logging.getLogger("LiveTranslate.TL")
+
+USER_AGENT = f"LiveTranslate/{paths.app_version() or 'dev'}"
 
 LANGUAGE_DISPLAY = {
     "en": "English",
@@ -112,13 +116,20 @@ def make_openai_client(
     kwargs = {"base_url": api_base, "api_key": api_key or "none", "max_retries": max_retries}
     if timeout is not None:
         kwargs["timeout"] = httpx.Timeout(timeout, connect=5.0)
-    if proxy == "system":
-        pass
-    elif proxy in ("none", "", None):
-        kwargs["http_client"] = httpx.Client(trust_env=False)
-    else:
-        kwargs["http_client"] = httpx.Client(proxy=proxy)
+    http = {"event_hooks": {"request": [_app_headers]}}
+    if proxy in ("none", "", None):
+        http["trust_env"] = False
+    elif proxy != "system":
+        http["proxy"] = proxy
+    kwargs["http_client"] = openai.DefaultHttpxClient(**http)
     return OpenAI(**kwargs)
+
+
+def _app_headers(request):
+    # Some relay firewalls ban the SDK's OpenAI/Python user agent and X-Stainless fingerprint (issue #59)
+    for key in [k for k in request.headers if k.lower().startswith("x-stainless-")]:
+        del request.headers[key]
+    request.headers["User-Agent"] = USER_AGENT
 
 
 def _close_stream(stream):
