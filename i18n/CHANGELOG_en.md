@@ -1,7 +1,10 @@
 # Changelog
 
 ## 2026-12-14
-- Fix: the overlay keeps its width and height when dragged between displays with different scaling and recovers from oversized or off-screen saved positions
+- Fixed: the overlay no longer grows when dragged between displays with different scaling, and oversized or off-screen saved positions are corrected at startup (#46)
+- Translation requests: sent with a LiveTranslate user agent and without the OpenAI SDK fingerprint headers, which some relay sites rejected with error 412 (#59)
+
+## 2026-12-14
 - Automatic longest speech: by default the limit follows the speaker's rhythm between 3 and 8 seconds, about 4 to 5 seconds for nonstop livestream talk while dialogue with normal pauses keeps whole sentences; switch back to fixed in Settings > Recognition
 - Recognition settings: the Device option is hidden for sherpa (CPU only) and remote recognition, where it has no effect
 - Fixed: the settings window could not be dragged after minimizing or closing it from the title bar
