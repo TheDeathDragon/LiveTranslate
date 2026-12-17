@@ -4,14 +4,39 @@
 Models and llama.cpp are downloaded into the data dir at runtime.
 """
 
+import os
+import re
 import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.win32.versioninfo import (
+    FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct, VSVersionInfo,
+)
 
 project = Path(SPECPATH).resolve().parent
 sys.path.insert(0, str(project))
 icon = project / ".tmp" / "icon" / "app.ico"
+
+version = os.environ.get("LIVETRANS_BUILD_VERSION", "0.0.0")
+numbers = (*map(int, re.match(r"(\d+)\.(\d+)\.(\d+)", version).groups()), 0)
+# SignPath rejects the exe unless product name and version match packaging/signpath/app.xml
+version_info = VSVersionInfo(
+    ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+    kids=[
+        StringFileInfo([StringTable("040904B0", [
+            StringStruct("CompanyName", "TheDeathDragon"),
+            StringStruct("FileDescription", "LiveTranslate"),
+            StringStruct("FileVersion", version),
+            StringStruct("InternalName", "LiveTranslate"),
+            StringStruct("LegalCopyright", "Copyright (c) TheDeathDragon"),
+            StringStruct("OriginalFilename", "LiveTranslate.exe"),
+            StringStruct("ProductName", "LiveTranslate"),
+            StringStruct("ProductVersion", version),
+        ])]),
+        VarFileInfo([VarStruct("Translation", [0x0409, 1200])]),
+    ],
+)
 
 datas = [
     (str(project / "config.yaml"), "."),
@@ -108,6 +133,7 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     icon=str(icon) if icon.exists() else None,
+    version=version_info,
 )
 coll = COLLECT(
     exe,

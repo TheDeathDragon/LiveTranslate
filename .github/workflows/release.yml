@@ -9,8 +9,13 @@ on:
       version:
         description: "Version without the v prefix, e.g. 1.0.1"
         required: true
+      test_sign:
+        description: "Sign with the test certificate and do not publish"
+        type: boolean
+        default: false
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
@@ -19,6 +24,8 @@ jobs:
     env:
       REPO_URL: https://github.com/${{ github.repository }}
       CHANNEL: stable
+      SIGNING_POLICY: ${{ inputs.test_sign && 'test-signing' || vars.SIGNPATH_POLICY }}
+      SIGNPATH_ORG: f719aeda-0584-49f0-ab94-c74c76e73a67
     steps:
       - uses: actions/checkout@v6
 
@@ -47,11 +54,84 @@ jobs:
         shell: pwsh
         run: .tmp/tools/vpk.exe download github --repoUrl $env:REPO_URL --channel $env:CHANNEL --outputDir .tmp/releases --token "${{ secrets.GITHUB_TOKEN }}"
 
-      - name: Build and pack
+      - name: Build
         shell: pwsh
-        run: ./packaging/build_velopack.ps1 -Version $env:VERSION -Channel $env:CHANNEL
+        run: ./packaging/build_velopack.ps1 -Version $env:VERSION -Channel $env:CHANNEL -BuildOnly
+
+      - name: Upload unsigned app
+        id: unsigned-app
+        if: env.SIGNING_POLICY != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-app
+          path: .tmp/dist/LiveTranslate/LiveTranslate.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Sign app
+        if: env.SIGNING_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORG }}
+          project-slug: LiveTranslate
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 10800
+          output-artifact-directory: .tmp/signed
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+
+      - name: Use signed app
+        if: env.SIGNING_POLICY != ''
+        shell: pwsh
+        run: ./packaging/use_signed.ps1 -Signed .tmp/signed/LiveTranslate.exe -Target .tmp/dist/LiveTranslate/LiveTranslate.exe -Policy $env:SIGNING_POLICY
+
+      - name: Pack
+        shell: pwsh
+        run: ./packaging/build_velopack.ps1 -Version $env:VERSION -Channel $env:CHANNEL -PackOnly
+
+      - name: Upload unsigned setup
+        id: unsigned-setup
+        if: env.SIGNING_POLICY != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-setup
+          path: .tmp/releases/LiveTranslate-${{ env.CHANNEL }}-Setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Sign setup
+        if: env.SIGNING_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORG }}
+          project-slug: LiveTranslate
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 10800
+          output-artifact-directory: .tmp/signed
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+
+      - name: Use signed setup
+        if: env.SIGNING_POLICY != ''
+        shell: pwsh
+        run: ./packaging/use_signed.ps1 -Signed ".tmp/signed/LiveTranslate-$env:CHANNEL-Setup.exe" -Target ".tmp/releases/LiveTranslate-$env:CHANNEL-Setup.exe" -Policy $env:SIGNING_POLICY
+
+      - name: Keep test-signed setup
+        if: env.SIGNING_POLICY == 'test-signing'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-signed-setup
+          path: .tmp/releases/LiveTranslate-${{ env.CHANNEL }}-Setup.exe
+          retention-days: 7
 
       - name: Upload to GitHub Release
+        if: env.SIGNING_POLICY != 'test-signing'
         shell: pwsh
         run: >
           .tmp/tools/vpk.exe upload github --repoUrl $env:REPO_URL --channel $env:CHANNEL

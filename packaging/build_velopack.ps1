@@ -6,7 +6,8 @@ param(
     [string]$DeltaVersion = "",
     [string]$Channel = "stable",
     [string]$Shortcuts = "",
-    [switch]$PackOnly
+    [switch]$PackOnly,
+    [switch]$BuildOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -65,11 +66,13 @@ $Onedir = Join-Path $Dist "LiveTranslate"
 if (-not $PackOnly) {
     Write-Step "PyInstaller"
     if (Test-Path $Onedir) { Remove-Item -Recurse -Force $Onedir }
+    $env:LIVETRANS_BUILD_VERSION = $Version
     Invoke-Checked "PyInstaller" {
         & $Py -m PyInstaller --noconfirm --clean --distpath $Dist --workpath (Join-Path $Tmp "pyi-work") packaging\livetranslate.spec
     }
 }
 if (-not (Test-Path $Onedir)) { throw "onedir missing: $Onedir" }
+if ($BuildOnly) { return }
 
 $Vpk = Join-Path $Tools "vpk.exe"
 if (-not (Test-Path $Vpk)) {

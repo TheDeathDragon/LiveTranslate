@@ -20,6 +20,20 @@ Add a `## <date>` section to `i18n/CHANGELOG_zh.md` and `i18n/CHANGELOG_en.md`
 before tagging. The newest section of each becomes the release notes shown in
 the in-app update dialog.
 
+## Code signing
+
+[SignPath Foundation](https://signpath.org) signs two files, each with its own request:
+`LiveTranslate.exe` before `vpk pack` and `Setup.exe` after it. Third-party DLLs and
+Velopack's `Update.exe` stay unsigned. The artifact configurations in
+`packaging/signpath/` are copies of the `app` and `setup` configurations in the
+SignPath project; change both together.
+
+- Secret `SIGNPATH_API_TOKEN`: API token of the SignPath CI user.
+- Variable `SIGNPATH_POLICY`: `release-signing` to sign tagged releases. While it is
+  unset, releases are built unsigned. Each request waits up to 3 hours for approval.
+- Test run: `gh workflow run release.yml --ref <branch> -f version=1.0.3 -f test_sign=true`
+  signs with the test certificate and publishes nothing.
+
 ## Local build
 
 ```powershell
@@ -33,6 +47,7 @@ and packages in `.tmp\releases`. Options:
 - `-DeltaVersion 1.0.1` packs a second version from the same onedir, which
   produces a delta package for update testing.
 - `-PackOnly` skips PyInstaller and repacks the existing onedir.
+- `-BuildOnly` stops after PyInstaller, so the exe can be signed before `-PackOnly`.
 - `-Shortcuts None` packs without Desktop/Start menu shortcuts (local install tests).
 
 The script also renders `.tmp\icon\app.ico` and `splash.png` with
