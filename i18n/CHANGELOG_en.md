@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Keep captions in the original language while the selected translator loads or if it fails to start. This prevents sending text to a default or previously selected cloud provider (#60).
+
 ## 2026-12-14
 - Fixed: the overlay no longer grows when dragged between displays with different scaling, and oversized or off-screen saved positions are corrected at startup (#46)
 - Translation requests: sent with a LiveTranslate user agent and without the OpenAI SDK fingerprint headers, which some relay sites rejected with error 412 (#59)
