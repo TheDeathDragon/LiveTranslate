@@ -513,6 +513,17 @@ class SubtitleSettingsWidget(QWidget):
         self._apply_widgets()
         self._loading = False
 
+    def set_position(self, x: int, y: int):
+        x, y = int(x), int(y)
+        self._settings["window_x"] = x
+        self._settings["window_y"] = y
+        self._pos_set = True
+        was_loading = self._loading
+        self._loading = True
+        self._x.setValue(x)
+        self._y.setValue(y)
+        self._loading = was_loading
+
     def get_settings(self) -> dict:
         self._emit_settings()
         return dict(self._settings)

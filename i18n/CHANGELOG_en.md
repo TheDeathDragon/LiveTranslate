@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Fixed: the subtitle window now restores its saved position accurately at startup, moves immediately when X/Y coordinates are edited, and keeps upward/downward auto-height growth anchored within screen bounds (#62)
 - Keep captions in the original language while the selected translator loads or if it fails to start. This prevents sending text to a default or previously selected cloud provider (#60).
 
 ## 2026-12-14

@@ -125,3 +125,17 @@ def test_line_enable_toggle_keeps_card():
     assert list(widget._line_rows) == cards
     assert widget.get_settings()["lines"][0]["enabled"] is False
     assert seen and seen[-1]["lines"][0]["enabled"] is False
+
+
+def test_set_position_syncs_spinboxes_without_emitting():
+    _app()
+    widget = SubtitleSettingsWidget(_sample())
+    seen = []
+    widget.settings_changed.connect(seen.append)
+    widget.set_position(345, 678)
+    _wait(300)
+    assert widget._x.value() == 345
+    assert widget._y.value() == 678
+    assert seen == []
+    assert widget.get_settings()["window_x"] == 345
+    assert widget.get_settings()["window_y"] == 678

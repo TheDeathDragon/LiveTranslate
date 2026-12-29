@@ -415,3 +415,120 @@ def test_settings_widget_applies_layout_preset(qapp):
     assert not w._overflow_row.isEnabled()
     assert w._preview._win._settings["layout_mode"] == "rollup"
     w._preview.hide()
+
+
+@pytest.mark.parametrize("grow", ["up", "center", "down"])
+def test_startup_restores_saved_position_without_height_shift(qapp, grow):
+    cfg = {
+        "auto_hide_timeout": 0,
+        "sentences": 1,
+        "window_width": 400,
+        "layout_mode": "wrap",
+        "max_lines": 0,
+        "fixed_height": False,
+        "grow": grow,
+        "window_x": 180,
+        "window_y": 320,
+    }
+    win = SubtitleWindow(cfg)
+    assert (win.x(), win.y()) == (180, 320)
+    assert (win.saved_position().x(), win.saved_position().y()) == (180, 320)
+
+
+def test_apply_settings_moves_window_when_position_changes(qapp):
+    cfg = {
+        "auto_hide_timeout": 0,
+        "sentences": 1,
+        "window_width": 400,
+        "layout_mode": "wrap",
+        "max_lines": 0,
+        "fixed_height": False,
+        "grow": "up",
+        "window_x": 150,
+        "window_y": 400,
+    }
+    win = SubtitleWindow(cfg)
+    win._min_display_ms = 0
+    win._refresh_timer.setInterval(0)
+    emitted = []
+    win.position_changed.connect(lambda: emitted.append((win.x(), win.y())))
+
+    win.apply_settings({**cfg, "window_x": 220, "window_y": 340})
+    assert (win.x(), win.y()) == (220, 340)
+    assert (win.saved_position().x(), win.saved_position().y()) == (220, 340)
+    assert emitted == []
+
+    # Growing up keeps bottom edge stable and does not overwrite saved_position.
+    bottom = win.y() + win.height()
+    win.upsert_original(1, LONG)
+    _pump(qapp)
+    win._height_anim.setCurrentTime(1000)
+    _pump(qapp)
+    assert win.y() < 340
+    assert win.y() + win.height() == bottom
+    assert (win.saved_position().x(), win.saved_position().y()) == (220, 340)
+    assert emitted == []
+
+    # Unrelated settings change must not jump the grown window back to base y.
+    win.apply_settings({**win._settings, "line_spacing": 10})
+    assert win.y() + win.height() == bottom
+
+
+def test_grow_up_clamps_to_screen_top_and_recovers(qapp):
+    geo = qapp.primaryScreen().geometry()
+    win = _layout_window(
+        qapp,
+        layout_mode="wrap",
+        max_lines=0,
+        fixed_height=False,
+        grow="up",
+        window_x=100,
+        window_y=geo.top() + 20,
+    )
+    start_y = win.y()
+    base_bottom = start_y + win.height()
+    win.upsert_original(1, LONG * 4)
+    _pump(qapp)
+    win._height_anim.setCurrentTime(1000)
+    _pump(qapp)
+    assert win.y() == geo.top()
+    assert win.saved_position().y() == start_y
+
+    win.upsert_original(2, "short")
+    _pump(qapp)
+    win._shrink_timer.timeout.emit()
+    win._height_anim.setCurrentTime(1000)
+    _pump(qapp)
+    assert win.y() == start_y
+    assert win.y() + win.height() == base_bottom
+
+
+def test_grow_down_clamps_to_screen_bottom_and_recovers(qapp):
+    geo = qapp.primaryScreen().geometry()
+    probe = _layout_window(qapp, layout_mode="wrap", max_lines=0, fixed_height=False, grow="down")
+    start_y = geo.top() + geo.height() - probe.height() - 10
+    win = _layout_window(
+        qapp,
+        layout_mode="wrap",
+        max_lines=0,
+        fixed_height=False,
+        grow="down",
+        window_x=100,
+        window_y=start_y,
+    )
+    assert win.y() == start_y
+    win.upsert_original(1, LONG)
+    _pump(qapp)
+    win._height_anim.setCurrentTime(1000)
+    _pump(qapp)
+    assert win.y() + win.height() <= geo.top() + geo.height()
+    assert win.y() < start_y
+    assert win.y() >= geo.top()
+    assert win.saved_position().y() == start_y
+
+    win.upsert_original(2, "short")
+    _pump(qapp)
+    win._shrink_timer.timeout.emit()
+    win._height_anim.setCurrentTime(1000)
+    _pump(qapp)
+    assert win.y() == start_y

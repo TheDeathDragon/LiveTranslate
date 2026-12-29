@@ -2412,9 +2412,12 @@ def main():
     def _save_subwin_state():
         sm = dict(panel.get_settings().get("subtitle_mode") or {})
         sm["enabled"] = subwin.isVisible()
-        pos = subwin.pos()
+        pos = subwin.saved_position()
         sm["window_x"] = pos.x()
         sm["window_y"] = pos.y()
+        subwin._settings["window_x"] = pos.x()
+        subwin._settings["window_y"] = pos.y()
+        panel.update_subtitle_position(pos.x(), pos.y())
         panel.update_settings({"subtitle_mode": sm})
 
     _subwin_notified = [False]

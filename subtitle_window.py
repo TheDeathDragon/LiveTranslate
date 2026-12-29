@@ -512,6 +512,11 @@ class _SubtitleTextWidget(QWidget):
         self._roll_val = start
         self._roll_anim.start()
 
+    def base_height(self) -> int:
+        ow = self._outline_width if self._outline_enabled else 0
+        n = self._layout["max_lines"] if self._layout["fixed"] else 1
+        return QFontMetrics(self._font).lineSpacing() * n + ow * 2 + 4
+
     def desired_height(self) -> int:
         ow = self._outline_width if self._outline_enabled else 0
         if self._layout["fixed"]:
@@ -654,6 +659,10 @@ class SubtitleWindow(QWidget):
         self._last_insert_time = 0.0
         self._min_display_ms = 1500
         self._height_anim = None
+        self._animating_height = False
+        self._internal_move = False
+        self._anchor_bottom = None
+        self._anchor_top = None
         self._center_anchor = None
         self._shrink_timer = QTimer(self)
         self._shrink_timer.setSingleShot(True)
@@ -677,6 +686,38 @@ class SubtitleWindow(QWidget):
                 return True
         return False
 
+    def _screen_geometry(self, x=None, y=None):
+        px = (self.x() if x is None else x) + self.width() // 2
+        py = (self.y() if y is None else y) + self.height() // 2
+        screen = QApplication.screenAt(QPoint(px, py)) or self.screen() or QApplication.primaryScreen()
+        return screen.geometry() if screen is not None else None
+
+    def _clamp_y(self, y: int, height: int) -> int:
+        if self._embedded:
+            return y
+        geo = self._screen_geometry()
+        if geo is None:
+            return y
+        max_y = geo.top() + geo.height() - height
+        return max(geo.top(), min(y, max_y))
+
+    def _clear_anchors(self):
+        self._anchor_bottom = None
+        self._anchor_top = None
+        self._center_anchor = None
+
+    def _move_internal(self, x: int, y: int):
+        self._internal_move = True
+        try:
+            super().move(x, y)
+        finally:
+            self._internal_move = False
+
+    def move(self, *args):
+        super().move(*args)
+        if not self._internal_move and not self._animating_height:
+            self._clear_anchors()
+
     def _clamp_to_screen(self):
         if self._embedded:
             return
@@ -689,7 +730,53 @@ class SubtitleWindow(QWidget):
         geo = screen.availableGeometry()
         nx = max(geo.left(), min(x, geo.right() - self.width()))
         ny = max(geo.top(), min(y, geo.bottom() - self.height()))
-        self.move(nx, ny)
+        self._move_internal(nx, ny)
+        self._clear_anchors()
+
+    def _apply_saved_position(self, saved_x, saved_y):
+        if self._embedded:
+            return
+        self._shrink_timer.stop()
+        if self._height_anim and self._height_anim.state() != QPropertyAnimation.State.Stopped:
+            self._animating_height = False
+            self._height_anim.stop()
+        cur_h = self._calc_target_height()
+        base_h = self._calc_base_height()
+        self.setFixedHeight(cur_h)
+        x = self.x() if saved_x is None else int(saved_x)
+        base_y = self.y() if saved_y is None else int(saved_y)
+        self._clear_anchors()
+        grow = layout_options(self._settings)["grow"]
+        if grow == "up":
+            self._anchor_bottom = base_y + base_h
+            y = self._anchor_bottom - cur_h
+        elif grow == "down":
+            self._anchor_top = base_y
+            y = base_y
+        else:
+            self._center_anchor = base_y + base_h / 2
+            y = round(self._center_anchor - cur_h / 2)
+        if self._is_pos_visible(x, base_y):
+            geo = self._screen_geometry(x, base_y)
+            if geo is not None:
+                max_y = geo.top() + geo.height() - cur_h
+                y = max(geo.top(), min(y, max_y))
+            self._move_internal(x, y)
+        else:
+            self._move_internal(x, y)
+            self._clamp_to_screen()
+
+    def saved_position(self) -> QPoint:
+        base_h = self._calc_base_height()
+        grow = layout_options(self._settings)["grow"]
+        if grow == "up":
+            bottom = self._anchor_bottom if self._anchor_bottom is not None else (self.y() + self.height())
+            return QPoint(self.x(), bottom - base_h)
+        if grow == "down":
+            top = self._anchor_top if self._anchor_top is not None else self.y()
+            return QPoint(self.x(), top)
+        center = self._center_anchor if self._center_anchor is not None else (self.y() + self.height() / 2)
+        return QPoint(self.x(), round(center - base_h / 2))
 
     def _setup_ui(self):
         s = self._settings
@@ -701,12 +788,6 @@ class SubtitleWindow(QWidget):
             self.setWindowTitle("LiveTranslate Subtitle")
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-            saved_x = s.get("window_x")
-            saved_y = s.get("window_y")
-            if saved_x is not None and saved_y is not None and self._is_pos_visible(saved_x, saved_y):
-                self.move(saved_x, saved_y)
-            else:
-                self.move(100, 100)
         self.setFixedWidth(s.get("window_width", 1000))
 
         self._main_layout = QVBoxLayout(self)
@@ -724,8 +805,16 @@ class SubtitleWindow(QWidget):
         self._main_layout.addWidget(self._content)
 
         self._apply_background()
-        self._fit_height_snap()
+        # Size the window before positioning so upward/centered growth does not
+        # shift saved_y by Qt's default 480 px unshown widget height.
+        self.setFixedHeight(self._calc_target_height())
         if not self._embedded:
+            saved_x = s.get("window_x")
+            saved_y = s.get("window_y")
+            if saved_x is not None and saved_y is not None and self._is_pos_visible(saved_x, saved_y):
+                self._apply_saved_position(saved_x, saved_y)
+            else:
+                self._apply_saved_position(100, 100)
             self.set_click_through(self._click_through)
 
     def _rebuild_text_widgets(self):
@@ -769,6 +858,16 @@ class SubtitleWindow(QWidget):
                 self._content.setStyleSheet(f"background: {rgba}; border-radius: {radius}px;")
         self.update()
 
+    def _calc_base_height(self):
+        margins = self._content_layout.contentsMargins()
+        spacing = self._content_layout.spacing()
+        total = margins.top() + margins.bottom()
+        for i, tw in enumerate(self._text_widgets):
+            total += tw.base_height()
+            if i > 0:
+                total += spacing
+        return max(total, 20)
+
     def _calc_target_height(self):
         margins = self._content_layout.contentsMargins()
         spacing = self._content_layout.spacing()
@@ -782,12 +881,16 @@ class SubtitleWindow(QWidget):
     def _target_y(self, old_h, new_h):
         grow = layout_options(self._settings)["grow"]
         if grow == "up":
-            return self.y() + old_h - new_h
+            if self._anchor_bottom is None:
+                self._anchor_bottom = self.y() + old_h
+            return self._clamp_y(self._anchor_bottom - new_h, new_h)
         if grow == "down":
-            return self.y()
+            if self._anchor_top is None:
+                self._anchor_top = self.y()
+            return self._clamp_y(self._anchor_top, new_h)
         if self._center_anchor is None:
             self._center_anchor = self.y() + old_h / 2
-        return round(self._center_anchor - new_h / 2)
+        return self._clamp_y(round(self._center_anchor - new_h / 2), new_h)
 
     def _fit_height_snap(self):
         self._shrink_timer.stop()
@@ -796,13 +899,12 @@ class SubtitleWindow(QWidget):
         if new_h == old_h:
             return
         if self._height_anim and self._height_anim.state() != QPropertyAnimation.State.Stopped:
+            self._animating_height = False
             self._height_anim.stop()
         target_y = self._target_y(old_h, new_h)
-        self._center_anchor = None
         self.setFixedHeight(new_h)
-        self.move(self.x(), target_y)
+        self._move_internal(self.x(), target_y)
         self._clamp_to_screen()
-        self.position_changed.emit()
 
     def _fit_height_animated(self, force=False):
         new_h = self._calc_target_height()
@@ -818,9 +920,8 @@ class SubtitleWindow(QWidget):
         self._shrink_timer.stop()
         running = self._height_anim and self._height_anim.state() != QPropertyAnimation.State.Stopped
         if running:
+            self._animating_height = False
             self._height_anim.stop()
-        else:
-            self._center_anchor = None
         target_y = self._target_y(old_h, new_h)
         self.setMinimumHeight(min(old_h, new_h))
         self.setMaximumHeight(max(old_h, new_h))
@@ -832,17 +933,24 @@ class SubtitleWindow(QWidget):
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         def on_finished():
+            if self._height_anim is not anim:
+                return
+            self._animating_height = False
             self.setFixedHeight(new_h)
-            self._center_anchor = None
             self._clamp_to_screen()
-            self.position_changed.emit()
         anim.finished.connect(on_finished)
 
         self._height_anim = anim
+        self._animating_height = True
         anim.start()
 
     def apply_settings(self, settings: dict):
+        prev_x = self._settings.get("window_x")
+        prev_y = self._settings.get("window_y")
+        prev_grow = layout_options(self._settings)["grow"]
         self._settings = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, settings)
+        if layout_options(self._settings)["grow"] != prev_grow:
+            self._clear_anchors()
         self._rebuild_text_widgets()
         self._content_layout.setSpacing(self._settings.get("line_spacing", 8))
 
@@ -851,6 +959,11 @@ class SubtitleWindow(QWidget):
 
         self._apply_background()
         self._refresh_display()
+        if not self._embedded and settings and ("window_x" in settings or "window_y" in settings):
+            new_x = self._settings.get("window_x")
+            new_y = self._settings.get("window_y")
+            if (new_x, new_y) != (prev_x, prev_y):
+                self._apply_saved_position(new_x, new_y)
         self._fit_height_snap()
         if not self._embedded:
             self.set_click_through(self._settings.get("click_through", False))
@@ -938,8 +1051,19 @@ class SubtitleWindow(QWidget):
         if not self._embedded:
             self._apply_click_through()
 
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if not self._internal_move and not self._animating_height:
+            self._clear_anchors()
+
     def mousePressEvent(self, event):
         if not self._embedded and event.button() == Qt.MouseButton.MiddleButton:
+            self._shrink_timer.stop()
+            if self._height_anim and self._height_anim.state() != QPropertyAnimation.State.Stopped:
+                self._animating_height = False
+                self._height_anim.stop()
+                self.setFixedHeight(self.height())
+            self._clear_anchors()
             self._drag_pos = (
                 event.globalPosition().toPoint()
                 - self.frameGeometry().topLeft()

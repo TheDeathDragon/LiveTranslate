@@ -1324,6 +1324,11 @@ class ControlPanel(FluentWindow):
         self._current_settings["subtitle_mode"] = s
         self._subtitle_widget.update_settings(s)
 
+    def update_subtitle_position(self, x: int, y: int):
+        widget = getattr(self, "_subtitle_widget", None)
+        if widget is not None:
+            widget.set_position(x, y)
+
     def set_obs_status(self, status, url="", port=0):
         widget = getattr(self, "_subtitle_widget", None)
         if widget is not None:
