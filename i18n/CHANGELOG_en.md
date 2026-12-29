@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2026-12-29
 - Fixed: the subtitle window now restores its saved position accurately at startup, moves immediately when X/Y coordinates are edited, and keeps upward/downward auto-height growth anchored within screen bounds (#62)
-- Keep captions in the original language while the selected translator loads or if it fails to start. This prevents sending text to a default or previously selected cloud provider (#60).
+- Fixed: captions stay in the original language while the selected translator loads or if it fails to start, preventing text from being sent to a default or previously selected cloud provider (#60)
 
 ## 2026-12-14
 - Fixed: the overlay no longer grows when dragged between displays with different scaling, and oversized or off-screen saved positions are corrected at startup (#46)
