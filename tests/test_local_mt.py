@@ -356,3 +356,153 @@ def test_catalog_urls_and_prompts():
     assert entry["no_system_role"] is True
     assert entry["overrides"] == {"temperature": 0.1, "top_p": 0.3}
     assert "extra_body" not in entry
+
+
+def test_parse_extra_args_and_managed_flags():
+    assert local_mt.parse_extra_args(None) == []
+    assert local_mt.parse_extra_args("   ") == []
+    assert local_mt.parse_extra_args('-ngl 10 -c 4096 --device "Vulkan0"') == [
+        "-ngl",
+        "10",
+        "-c",
+        "4096",
+        "--device",
+        "Vulkan0",
+    ]
+    with pytest.raises(local_mt.InvalidArgsError) as err:
+        local_mt.parse_extra_args('-ngl "unterminated')
+    assert err.value.managed_flag is None
+
+    for bad in ("--port 8080", "--port=8080", "--host 0.0.0.0", "-m foo.gguf", "--model=x", "--alias y"):
+        with pytest.raises(local_mt.InvalidArgsError) as err:
+            local_mt.parse_extra_args(bad)
+        assert err.value.managed_flag is not None
+
+
+def test_vulkan_default_omits_ngl_and_appends_extra_args(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_mt, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(local_mt, "logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(local_mt, "detect_variant", lambda: "vulkan")
+    monkeypatch.setattr(local_mt, "MODELS", {"demo": {"filename": "demo.gguf"}})
+
+    exe = local_mt._server_dir("vulkan") / "llama-server.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    model = local_mt._model_path("demo")
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"GGUF")
+
+    seen_argvs = []
+
+    class FakeProc:
+        pid = 1234
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(argv, **kwargs):
+        seen_argvs.append(list(argv))
+        return FakeProc()
+
+    monkeypatch.setattr(local_mt.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(local_mt, "_kill_with_parent", lambda proc: None)
+
+    server = local_mt.LocalServer()
+    monkeypatch.setattr(server, "_wait_ready", lambda proc, url, timeout: None)
+    try:
+        server.start("demo")
+        assert "-ngl" not in seen_argvs[-1]
+
+        server.start("demo", extra_args="-ngl 10 --threads 6")
+        assert seen_argvs[-1][-4:] == ["-ngl", "10", "--threads", "6"]
+        assert "-c" in seen_argvs[-1]
+
+        server.start("demo", extra_args="-c 4096 -ngl 10")
+        assert seen_argvs[-1].count("-c") == 1
+        assert seen_argvs[-1][-4:] == ["-c", "4096", "-ngl", "10"]
+    finally:
+        server.stop()
+
+
+def test_local_server_restarts_when_extra_args_change(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_mt, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(local_mt, "logs_dir", lambda: tmp_path / "logs")
+    script = tmp_path / "health.py"
+    script.write_text(HEALTH_SCRIPT, encoding="utf-8")
+
+    server = local_mt.LocalServer()
+    try:
+        server.start("demo", extra_args="-ngl 10", command=lambda p: [sys.executable, str(script), str(p)], ready_timeout=5)
+        pid1 = server._proc.pid
+        server.start("demo", extra_args="-ngl 10", command=lambda p: [sys.executable, str(script), str(p)], ready_timeout=5)
+        assert server._proc.pid == pid1
+        server.start("demo", extra_args="-ngl 0", command=lambda p: [sys.executable, str(script), str(p)], ready_timeout=5)
+        assert server._proc.pid != pid1
+    finally:
+        server.stop()
+
+
+def test_local_server_falls_back_to_cpu_on_vulkan_oom(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_mt, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(local_mt, "logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(local_mt, "detect_variant", lambda: "vulkan")
+    monkeypatch.setattr(local_mt, "MODELS", {"demo": {"filename": "demo.gguf"}})
+
+    exe = local_mt._server_dir("vulkan") / "llama-server.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    model = local_mt._model_path("demo")
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"GGUF")
+
+    spawned = []
+
+    class FakeProc:
+        pid = 4321
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(argv, **kwargs):
+        spawned.append(list(argv))
+        return FakeProc()
+
+    monkeypatch.setattr(local_mt.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(local_mt, "_kill_with_parent", lambda proc: None)
+
+    server = local_mt.LocalServer()
+    calls = {"n": 0}
+
+    def fake_wait(proc, url, timeout):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise local_mt.ServerError("llama-server exited (1): ggml_vulkan: ErrorOutOfDeviceMemory")
+
+    monkeypatch.setattr(server, "_wait_ready", fake_wait)
+    try:
+        server.start("demo")
+        assert len(spawned) == 2
+        assert "-ngl" not in spawned[0]
+        assert spawned[1][-2:] == ["-ngl", "0"]
+    finally:
+        server.stop()
+
+    # Explicit -ngl in extra_args must not be silently overridden to -ngl 0.
+    spawned.clear()
+    calls["n"] = 0
+    with pytest.raises(local_mt.ServerError):
+        server.start("demo", extra_args="-ngl 20")
+    assert len(spawned) == 1
+    assert spawned[0][-2:] == ["-ngl", "20"]

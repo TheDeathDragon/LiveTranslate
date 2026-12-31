@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -129,6 +130,55 @@ MODELS = {
 
 _lock = threading.Lock()
 _USER_AGENT = "LiveTranslate/local-mt"
+MANAGED_ARGS = frozenset({"-m", "--model", "--host", "--port", "--alias"})
+_NGL_FLAGS = frozenset({"-ngl", "--gpu-layers", "--n-gpu-layers"})
+_CTX_FLAGS = frozenset({"-c", "--ctx-size"})
+_GPU_OOM_MARKERS = (
+    "erroroutofdevicememory",
+    "unable to allocate vulkan",
+    "failed to allocate vulkan",
+    "out of device memory",
+    "failed to fit params to free device memory",
+)
+
+
+class InvalidArgsError(ValueError):
+    def __init__(self, message: str, *, managed_flag: str | None = None):
+        super().__init__(message)
+        self.managed_flag = managed_flag
+
+
+def parse_extra_args(raw: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            tokens = shlex.split(text)
+        except ValueError as exc:
+            raise InvalidArgsError(str(exc)) from exc
+    else:
+        tokens = [str(tok) for tok in raw if str(tok)]
+    for tok in tokens:
+        flag = tok.split("=", 1)[0]
+        if flag in MANAGED_ARGS:
+            raise InvalidArgsError(f"managed flag cannot be overridden: {flag}", managed_flag=flag)
+    return tokens
+
+
+def _has_flag(args: tuple[str, ...] | list[str], flags: frozenset[str]) -> bool:
+    return any(tok.split("=", 1)[0] in flags for tok in args)
+
+
+def _has_explicit_ngl(args: tuple[str, ...] | list[str]) -> bool:
+    return _has_flag(args, _NGL_FLAGS)
+
+
+def _is_gpu_oom(text: str) -> bool:
+    lower = text.lower()
+    return any(marker in lower for marker in _GPU_OOM_MARKERS)
 
 
 class DownloadError(Exception):
@@ -702,6 +752,7 @@ class LocalServer:
         self._proc: subprocess.Popen | None = None
         self._port: int | None = None
         self._model_id: str | None = None
+        self._launch_key: tuple | None = None
         self._log_path: Path | None = None
         self._log_handle = None
         self._lock = threading.RLock()
@@ -724,20 +775,55 @@ class LocalServer:
         port: int = 0,
         ctx: int = 2048,
         n_gpu_layers: int | None = None,
+        extra_args: str | list[str] | tuple[str, ...] | None = None,
         *,
         command: Callable[[int], list[str]] | list[str] | None = None,
         ready_timeout: float = 180.0,
     ) -> None:
+        parsed_extra = tuple(parse_extra_args(extra_args))
+        launch_key = (model_id, ctx, n_gpu_layers, parsed_extra)
         with self._lock:
-            if self.running and self._model_id == model_id:
+            if self.running and self._launch_key == launch_key:
                 proc = self._proc
                 if proc is self._ready_proc:
                     return
+                used_layers = n_gpu_layers
             else:
-                proc = self._spawn(model_id, port, ctx, n_gpu_layers, command)
+                proc, used_layers = self._spawn(model_id, port, ctx, n_gpu_layers, parsed_extra, command)
+                self._launch_key = launch_key
             url = f"http://127.0.0.1:{self._port}/health"
         try:
             self._wait_ready(proc, url, ready_timeout)
+        except ServerError as exc:
+            with self._lock:
+                was_active = self._proc is proc
+                if was_active:
+                    self.stop()
+            can_fallback = (
+                was_active
+                and command is None
+                and n_gpu_layers is None
+                and used_layers is None
+                and not _has_explicit_ngl(parsed_extra)
+                and _is_gpu_oom(str(exc))
+            )
+            if not can_fallback:
+                raise
+            log.warning(
+                "Vulkan GPU memory allocation failed for %s; retrying on CPU (-ngl 0)",
+                model_id,
+            )
+            with self._lock:
+                proc, _ = self._spawn(model_id, port, ctx, 0, parsed_extra, None)
+                self._launch_key = launch_key
+                url = f"http://127.0.0.1:{self._port}/health"
+            try:
+                self._wait_ready(proc, url, ready_timeout)
+            except Exception:
+                with self._lock:
+                    if self._proc is proc:
+                        self.stop()
+                raise
         except Exception:
             with self._lock:
                 if self._proc is proc:
@@ -747,12 +833,21 @@ class LocalServer:
             if self._proc is proc:
                 self._ready_proc = proc
 
-    def _spawn(self, model_id, port, ctx, n_gpu_layers, command) -> subprocess.Popen:
+    def _spawn(
+        self,
+        model_id,
+        port,
+        ctx,
+        n_gpu_layers,
+        extra_args: tuple[str, ...],
+        command,
+    ) -> tuple[subprocess.Popen, int | None]:
         if self.running:
             self.stop()
         chosen = port if port else _free_port()
+        used_layers: int | None = n_gpu_layers
         if command is None:
-            exe, layers = self._pick_server(n_gpu_layers)
+            exe, used_layers = self._pick_server(n_gpu_layers)
             model = _model_path(model_id)
             if not model.is_file():
                 raise ServerError(f"model is not installed: {model_id}")
@@ -766,11 +861,13 @@ class LocalServer:
                 "127.0.0.1",
                 "--port",
                 str(chosen),
-                "-c",
-                str(ctx),
-                "-ngl",
-                str(layers),
             ]
+            if not _has_flag(extra_args, _CTX_FLAGS):
+                argv.extend(["-c", str(ctx)])
+            if used_layers is not None:
+                argv.extend(["-ngl", str(used_layers)])
+            if extra_args:
+                argv.extend(extra_args)
             cwd = str(exe.parent)
         else:
             argv = list(command(chosen) if callable(command) else command)
@@ -797,7 +894,7 @@ class LocalServer:
         except Exception:
             self.stop()
             raise
-        return self._proc
+        return self._proc, used_layers
 
     def stop(self) -> None:
         with self._lock:
@@ -806,6 +903,7 @@ class LocalServer:
             self._ready_proc = None
             self._port = None
             self._model_id = None
+            self._launch_key = None
             if proc is not None and proc.poll() is None:
                 try:
                     proc.terminate()
@@ -829,7 +927,7 @@ class LocalServer:
         except Exception:
             log.debug("local server stop at exit failed", exc_info=True)
 
-    def _pick_server(self, n_gpu_layers: int | None) -> tuple[Path, int]:
+    def _pick_server(self, n_gpu_layers: int | None) -> tuple[Path, int | None]:
         if n_gpu_layers is None:
             preferred = detect_variant()
         else:
@@ -842,7 +940,9 @@ class LocalServer:
             if variant == "cpu":
                 layers = 0
             elif n_gpu_layers is None:
-                layers = 99
+                # Omit -ngl on Vulkan so llama-server's default --fit on / -ngl auto
+                # sizes GPU offloading to free VRAM.
+                layers = None
             else:
                 layers = n_gpu_layers
             return exe, layers

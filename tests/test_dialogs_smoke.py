@@ -116,6 +116,39 @@ def test_model_edit_extra_body_error_is_inline():
     dialog.close()
 
 
+def test_model_edit_local_args_validation_and_visibility():
+    cloud = ModelEditDialog(None, {"name": "c", "api_base": "b", "api_key": "k", "model": "m"})
+    assert cloud._adv_local_args is None
+    cloud.close()
+
+    local = ModelEditDialog(
+        None,
+        {"name": "Local Hy", "api_base": "", "api_key": "local", "model": "hy-mt3-7b", "local": "hy-mt3-7b"},
+    )
+    assert local._adv_local_args is not None
+    local.show()
+    _APP.processEvents()
+
+    local._adv_local_args.setText("--port 8080")
+    local._on_accept()
+    _APP.processEvents()
+    assert local.result() != QDialog.DialogCode.Accepted
+    assert local._local_args_error.isVisible()
+    assert local._fold._open is True
+
+    local._adv_local_args.setText('-ngl "unclosed')
+    local._on_accept()
+    _APP.processEvents()
+    assert local.result() != QDialog.DialogCode.Accepted
+    assert local._local_args_error.isVisible()
+
+    local._adv_local_args.setText("-ngl 10 -c 4096")
+    local._on_accept()
+    assert local.result() == QDialog.DialogCode.Accepted
+    assert local.get_data()["local_args"] == "-ngl 10 -c 4096"
+    local.close()
+
+
 def test_logview_append_and_filter():
     view = LogView()
     view.append("keep info", logging.INFO)

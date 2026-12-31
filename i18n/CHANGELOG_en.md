@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Local translation: let `llama-server` auto-fit GPU layers to free VRAM on Vulkan by default (with automatic CPU fallback on OOM), and add a Launch arguments field under Advanced parameters when editing a local model (#63)
+
 ## 2026-12-29
 - Fixed: the subtitle window now restores its saved position accurately at startup, moves immediately when X/Y coordinates are edited, and keeps upward/downward auto-height growth anchored within screen bounds (#62)
 - Fixed: captions stay in the original language while the selected translator loads or if it fails to start, preventing text from being sent to a default or previously selected cloud provider (#60)

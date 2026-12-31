@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from model_manager import MODELS_DIR, _MODEL_SIZE_BYTES, dir_size, download_asr, download_silero, sherpa_profile
-from local_mt import DownloadCancelled
+from local_mt import DownloadCancelled, InvalidArgsError, parse_extra_args
 from translator import THINKING_STYLES
 from i18n import t, get_lang
 from log_window import LogView
@@ -639,6 +639,7 @@ class ModelEditDialog(FluentDialog):
     def __init__(self, parent=None, model_data=None):
         super().__init__(parent, t("dialog_edit_model") if model_data else t("dialog_add_model"))
         self.setMinimumWidth(600)
+        self._is_local = bool((model_data or {}).get("local"))
 
         root = self.body
         content = QWidget()
@@ -741,6 +742,26 @@ class ModelEditDialog(FluentDialog):
         extra_lay.addWidget(self._adv_extra_body)
         extra_lay.addWidget(self._extra_error)
         self._fold.body_lay.addWidget(Row(t("label_extra_body"), None, extra_col))
+
+        self._adv_local_args = None
+        self._local_args_error = None
+        if self._is_local:
+            self._adv_local_args = _line("-ngl 10 -c 4096 --threads 8")
+            self._adv_local_args.setMinimumWidth(260)
+            self._adv_local_args.setToolTip(t("local_args_hint"))
+            self._adv_local_args.textChanged.connect(self._on_local_args_changed)
+            self._local_args_error = CaptionLabel("")
+            self._local_args_error.setTextColor(_ERROR_LIGHT, _ERROR_DARK)
+            self._local_args_error.setWordWrap(True)
+            self._local_args_error.hide()
+            args_col = QWidget()
+            args_lay = QVBoxLayout(args_col)
+            args_lay.setContentsMargins(0, 0, 0, 0)
+            args_lay.setSpacing(2)
+            args_lay.addWidget(self._adv_local_args)
+            args_lay.addWidget(self._local_args_error)
+            self._fold.body_lay.addWidget(Row(t("label_local_args"), None, args_col))
+
         lay.addWidget(self._fold)
         lay.addStretch(1)
         root.addWidget(make_scroll_area(content), 1)
@@ -857,6 +878,10 @@ class ModelEditDialog(FluentDialog):
                 )
             except (TypeError, ValueError):
                 pass
+        if self._adv_local_args is not None:
+            local_args = model_data.get("local_args", "")
+            if isinstance(local_args, str):
+                self._adv_local_args.setText(local_args)
 
     def _parse_extra_body(self):
         text = self._adv_extra_body.toPlainText().strip()
@@ -870,9 +895,29 @@ class ModelEditDialog(FluentDialog):
             return False, t("extra_body_invalid")
         return True, data
 
+    def _parse_local_args(self):
+        if self._adv_local_args is None:
+            return True, ""
+        text = self._adv_local_args.text().strip()
+        if not text:
+            return True, ""
+        try:
+            parse_extra_args(text)
+        except InvalidArgsError as exc:
+            if exc.managed_flag:
+                return False, t("local_args_managed").format(flag=exc.managed_flag)
+            return False, t("local_args_invalid")
+        return True, text
+
     def _show_extra_error(self, text: str):
         self._extra_error.setText(text)
         self._extra_error.setVisible(bool(text))
+
+    def _show_local_args_error(self, text: str):
+        if self._local_args_error is None:
+            return
+        self._local_args_error.setText(text)
+        self._local_args_error.setVisible(bool(text))
 
     def _on_extra_changed(self):
         if not self._extra_error.isVisible():
@@ -880,6 +925,13 @@ class ModelEditDialog(FluentDialog):
         ok, _msg = self._parse_extra_body()
         if ok:
             self._show_extra_error("")
+
+    def _on_local_args_changed(self):
+        if self._local_args_error is None or not self._local_args_error.isVisible():
+            return
+        ok, _msg = self._parse_local_args()
+        if ok:
+            self._show_local_args_error("")
 
     def _on_accept(self):
         ok, message = self._parse_extra_body()
@@ -890,6 +942,14 @@ class ModelEditDialog(FluentDialog):
             QTimer.singleShot(0, lambda: self._reveal(self._extra_error))
             return
         self._show_extra_error("")
+        args_ok, args_msg = self._parse_local_args()
+        if not args_ok:
+            self._show_local_args_error(args_msg)
+            self._fold.set_open(True)
+            self._adv_local_args.setFocus()
+            QTimer.singleShot(0, lambda: self._reveal(self._local_args_error))
+            return
+        self._show_local_args_error("")
         self.accept()
 
     def get_data(self) -> dict:
@@ -936,6 +996,9 @@ class ModelEditDialog(FluentDialog):
         ok, data = self._parse_extra_body()
         if ok and data:
             result["extra_body"] = data
+        args_ok, local_args = self._parse_local_args()
+        if args_ok and local_args:
+            result["local_args"] = local_args
         return result
 
 

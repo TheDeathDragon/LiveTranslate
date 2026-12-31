@@ -58,6 +58,21 @@ def test_local_model_starts_server_and_uses_its_url():
     assert app.applied[0]["api_base"] == "http://127.0.0.1:1/v1"
 
 
+def test_local_model_forwards_local_args():
+    seen = []
+
+    class _ArgsServer(_Server):
+        def start(self, model_id, **kwargs):
+            seen.append((model_id, kwargs))
+
+    app = _app(_ArgsServer())
+    app._on_model_changed(
+        {"name": "l", "model": "hy", "api_base": "", "local": "hy", "local_args": "-ngl 10 -c 4096"}
+    )
+    _join()
+    assert seen == [("hy", {"extra_args": "-ngl 10 -c 4096"})]
+
+
 def test_stale_local_start_is_dropped():
     gate = threading.Event()
     app = _app(_Server(gate))

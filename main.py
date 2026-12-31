@@ -570,7 +570,12 @@ class LiveTranslateApp:
 
         def work():
             try:
-                self._local_server.start(local_id)
+                start_kwargs = {}
+                if model_config.get("local_args"):
+                    start_kwargs["extra_args"] = model_config["local_args"]
+                if model_config.get("n_gpu_layers") is not None:
+                    start_kwargs["n_gpu_layers"] = int(model_config["n_gpu_layers"])
+                self._local_server.start(local_id, **start_kwargs)
                 cfg = dict(model_config, api_base=self._local_server.base_url)
                 with self._model_lock:
                     if gen != self._model_gen:
